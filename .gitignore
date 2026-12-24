@@ -1,0 +1,16 @@
+work/*.ipsw
+work/*.zip
+work/*.exe
+work/*.log
+work/*.bin
+work/out*/
+work/fw*/
+work/dsc*/
+work/camfiles*/
+work/files*/
+work/firmware/
+work/analysis/
+work/.theos/
+work/*.a2s
+Retro16/.theos/
+Retro16/packages/
