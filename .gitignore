@@ -12,5 +12,11 @@ work/firmware/
 work/analysis/
 work/.theos/
 work/*.a2s
+work/completions/
+work/manpages/
+work/__pycache__/
+work/LICENSE
+work/README.md
+work/config.example.yml
 Retro16/.theos/
 Retro16/packages/
