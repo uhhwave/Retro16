@@ -73,6 +73,12 @@
 			key = ISPOverrides;
 		},
 		{
+			cell = PSSwitchCell;
+			default = false;
+			label = "Disable A13 Local Tone Mapping";
+			key = StrictLTM;
+		},
+		{
 			cell = PSSegmentCell;
 			label = "HDRModeValue";
 			key = HDRModeValue;
