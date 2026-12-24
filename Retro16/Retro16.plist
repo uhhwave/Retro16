@@ -1,0 +1,13 @@
+{
+	Filter = {
+		Executables = (
+			Camera,
+			mediaserverd,
+			cameracaptured,
+		);
+		Frameworks = (
+			AVFCapture,
+			CameraUI,
+		);
+	};
+}

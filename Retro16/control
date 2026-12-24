@@ -1,0 +1,9 @@
+Package: com.wave.retro16
+Name: Retro16
+Version: 0.0.1
+Architecture: iphoneos-arm
+Description: System-wide toggleable 2016 camera mode for iOS 15 (iPhone SE 2 / Dopamine rootless). Restores classic HDR, JPEG output, and an H9-era tone curve, softness, warmth, and grain to every AVFoundation photo capture.
+Maintainer: wave
+Author: wave
+Section: Tweaks
+Depends: firmware (>= 15.0), com.opa334.ellekit
