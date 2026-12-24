@@ -6,7 +6,7 @@ INSTALL_TARGET_PROCESSES = Camera
 include $(THEOS)/makefiles/common.mk
 
 TWEAK_NAME = Retro16
-Retro16_FILES = Tweak.xm RetroGrade.m
+Retro16_FILES = Tweak.xm RetroGrade.m RetroISP.m
 Retro16_FRAMEWORKS = Foundation CoreGraphics CoreImage ImageIO
 Retro16_CFLAGS = -fobjc-arc
 

@@ -4,20 +4,14 @@
 #import <objc/runtime.h>
 #import <substrate.h>
 #import "RetroGrade.h"
-
-static NSString *const kRetroPrefs = @"com.wave.retro16";
-static NSString *const kRetroISPPrefs = @"com.wave.retro16.isp";
+#import "RetroISP.h"
 
 static BOOL RetroBool(NSString *key, BOOL fallback) {
-    id value = CFBridgingRelease(CFPreferencesCopyAppValue((__bridge CFStringRef)key,
-                                                           (__bridge CFStringRef)kRetroPrefs));
-    return value ? [value boolValue] : fallback;
+    return [RetroISP boolForKey:key fallback:fallback];
 }
 
 static double RetroDouble(NSString *key, double fallback) {
-    id value = CFBridgingRelease(CFPreferencesCopyAppValue((__bridge CFStringRef)key,
-                                                           (__bridge CFStringRef)kRetroPrefs));
-    return value ? [value doubleValue] : fallback;
+    return [RetroISP doubleForKey:key fallback:fallback];
 }
 
 static double RetroPercent(NSString *key, double fallback) {
@@ -131,27 +125,6 @@ static void *const kRetroGradedImageKey = &kRetroGradedImageKey;
 
 %end // CameraUIHooks
 
-// Opt-in H10ISP tunable overrides (from iOS 15.1 com.apple.coremedia preference keys).
-// Off by default: only applied when a user sets integer values under com.wave.retro16.isp
-// using a key recovered from H10ISPGetCFPreferenceNumber callers.
-static SInt32 (*RetroH10ISPGetCFPreferenceNumber)(CFStringRef const, CFStringRef const, int) = NULL;
-
-%group ISPHooks
-
-%hookf(SInt32, RetroH10ISPGetCFPreferenceNumber, CFStringRef const key, CFStringRef const domain, int defaultValue) {
-    if (RetroEnabled() && RetroBool(@"ISPOverrides", NO) && key && domain &&
-        CFEqual(domain, CFSTR("com.apple.coremedia"))) {
-        id override = CFBridgingRelease(CFPreferencesCopyAppValue(key,
-                                            (__bridge CFStringRef)kRetroISPPrefs));
-        if ([override isKindOfClass:[NSNumber class]]) {
-            return [override intValue];
-        }
-    }
-    return %orig(key, domain, defaultValue);
-}
-
-%end
-
 %ctor {
     if (objc_getClass("AVCapturePhoto")) {
         %init(AVFCaptureHooks);
@@ -160,20 +133,11 @@ static SInt32 (*RetroH10ISPGetCFPreferenceNumber)(CFStringRef const, CFStringRef
         %init(CameraUIHooks);
     }
 
+    // applecamerad is root and loads H10ISP.mediacapture; writing com.apple.coremedia
+    // preferences from this process reaches H10ISPGetCFPreferenceNumber on the next
+    // capture session without patching any firmware or ISP code.
     const char *proc = getprogname();
-    if (proc && (strcmp(proc, "mediaserverd") == 0 || strcmp(proc, "cameracaptured") == 0)) {
-        const char *ispPath = "/System/Library/MediaCapture/H10ISP.mediacapture";
-        void *handle = dlopen(ispPath, RTLD_NOW);
-        MSImageRef image = MSGetImageByName(ispPath);
-        if (image) {
-            RetroH10ISPGetCFPreferenceNumber =
-                (SInt32 (*)(CFStringRef const, CFStringRef const, int))
-                MSFindSymbol(image, "__ZN6H10ISP27H10ISPGetCFPreferenceNumberEPK10__CFStringS2_i");
-            if (RetroH10ISPGetCFPreferenceNumber) {
-                %init(ISPHooks);
-                NSLog(@"[Retro16] Hooked H10ISPGetCFPreferenceNumber");
-            }
-        }
-        (void)handle;
+    if (proc && strcmp(proc, "applecamerad") == 0) {
+        [RetroISP syncFromPreferences];
     }
 }
