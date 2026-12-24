@@ -1,0 +1,84 @@
+{
+	title = "Retro 2016";
+	preferences = {
+		applicationName = Camera;
+	};
+	items = (
+		{
+			cell = PSGroupCell;
+			label = "SYSTEM-WIDE 2016 CAMERA MODE";
+			footerText = "Applies to every AVFoundation photo capture (Camera and third-party apps). No respring needed: reopen the app to apply.";
+		},
+		{
+			cell = PSSwitchCell;
+			default = false;
+			label = "Enable 2016 Mode";
+			key = Enabled;
+		},
+		{
+			cell = PSSwitchCell;
+			default = true;
+			label = "Classic HDR (Disable Smart HDR)";
+			key = ClassicHDR;
+		},
+		{
+			cell = PSSliderCell;
+			min = 0;
+			max = 100;
+			default = 75;
+			label = "2016 Look Strength";
+			key = LookStrength;
+			isNumeric = true;
+			showValue = true;
+		},
+		{
+			cell = PSSliderCell;
+			min = 0;
+			max = 100;
+			default = 60;
+			label = "Warmth";
+			key = Warmth;
+			isNumeric = true;
+			showValue = true;
+		},
+		{
+			cell = PSSliderCell;
+			min = 0;
+			max = 100;
+			default = 45;
+			label = "Sensor Grain";
+			key = Grain;
+			isNumeric = true;
+			showValue = true;
+		},
+		{
+			cell = PSSliderCell;
+			min = 50;
+			max = 100;
+			default = 88;
+			label = "JPEG Quality";
+			key = JPEGQuality;
+			isNumeric = true;
+			showValue = true;
+		},
+		{
+			cell = PSGroupCell;
+			label = "ADVANCED";
+			footerText = "ISP overrides are off by default. Set integer overrides for com.apple.coremedia keys (e.g. LTMVersion, DefaultFusionMode, EnableLTMLuts, RGBJDilutionRate) in /var/jb/Library/Preferences/com.wave.retro16.isp.plist, then enable below. Incorrect values can break capture.";
+		},
+		{
+			cell = PSSwitchCell;
+			default = false;
+			label = "Enable ISP Tunable Overrides";
+			key = ISPOverrides;
+		},
+		{
+			cell = PSSegmentCell;
+			label = "HDRModeValue";
+			key = HDRModeValue;
+			default = 0;
+			values = (0, 1, 2);
+			titles = ("Off", "On", "Auto");
+		}
+	);
+}

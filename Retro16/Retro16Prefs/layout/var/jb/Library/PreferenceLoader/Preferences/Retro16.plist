@@ -1,0 +1,9 @@
+{
+	entry = {
+		bundle = Retro16;
+		cell = PSLinkCell;
+		label = "Retro 2016";
+		icon = "Camera";
+		isController = true;
+	};
+}
