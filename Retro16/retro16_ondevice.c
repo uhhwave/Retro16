@@ -1,0 +1,526 @@
+/* Retro16 on-device build (pure C + ObjC runtime + CoreFoundation/ImageIO).
+ * Compiled with device clang-16 and loaded by ElleKit; no Theos SDK needed.
+ * Mirrors RetroGrade.m + RetroISP.m + Tweak.xm behavior.
+ */
+typedef const void *CFTypeRef;
+typedef CFTypeRef CFStringRef;
+typedef CFTypeRef CFDataRef;
+typedef CFTypeRef CFMutableDataRef;
+typedef CFTypeRef CFDictionaryRef;
+typedef CFTypeRef CFNumberRef;
+typedef CFTypeRef CFPropertyListRef;
+typedef CFTypeRef CGImageSourceRef;
+typedef CFTypeRef CGImageDestinationRef;
+typedef CFTypeRef CGColorSpaceRef;
+typedef CFTypeRef CGContextRef;
+typedef CFTypeRef CGImageRef;
+typedef unsigned long size_t;
+typedef unsigned char UInt8;
+typedef struct objc_object *id;
+typedef struct __sFILE FILE;
+#define NULL ((void *)0)
+
+#define SEEK_SET 0
+#define SEEK_END 2
+extern FILE *fopen(const char *, const char *);
+extern int fseek(FILE *, long, int);
+extern long ftell(FILE *);
+extern int fclose(FILE *);
+extern size_t fread(void *, size_t, size_t, FILE *);
+extern void *malloc(size_t);
+extern void free(void *);
+
+typedef struct { double x, y; } CGPoint;
+typedef struct { double width, height; } CGSize;
+typedef struct { CGPoint origin; CGSize size; } CGRect;
+typedef struct { double r, g, b, a; } CIColor;
+
+struct objc_class;
+struct objc_method;
+typedef struct objc_class *Class;
+typedef struct objc_method *Method;
+typedef void *IMP;
+typedef const char *SEL;
+
+extern void *dlopen(const char *, int);
+extern void *dlsym(void *, const char *);
+extern long write(int, const void *, unsigned long);
+extern int snprintf(char *, unsigned long, const char *, ...);
+extern const char *getprogname(void);
+static Class (*objc_getClassFn)(const char *);
+static SEL (*sel_registerNameFn)(const char *);
+static Method (*class_getInstanceMethodFn)(Class, SEL);
+static IMP (*method_getImplementationFn)(Method);
+static IMP (*method_setImplementationFn)(Method, IMP);
+#define objc_getClass objc_getClassFn
+#define sel_registerName sel_registerNameFn
+#define class_getInstanceMethod class_getInstanceMethodFn
+#define method_getImplementation method_getImplementationFn
+#define method_setImplementation method_setImplementationFn
+
+#define RTLD_NOW 2
+#define kCFStringEncodingUTF8 0x08000100
+#define kCFNumberSInt32Type 3
+#define kCFNumberDoubleType 12
+#define kCGBitmapByteOrder32Little (1u << 20)
+#define kCGImageAlphaNoneSkipFirst 6
+#define kCGImageAlphaPremultipliedLast 1
+
+static void *libCF, *libCG, *libIO, *libObjC;
+
+/* CoreFoundation */
+static CFStringRef (*CFStr)(void *, const char *, unsigned int);
+static CFPropertyListRef (*CFCopyAppVal)(CFStringRef, CFStringRef);
+static CFPropertyListRef (*CFCopyVal)(CFStringRef, CFStringRef, CFStringRef, CFStringRef);
+static void (*CFSetAppVal)(CFStringRef, CFPropertyListRef, CFStringRef);
+static void (*CFSetVal)(CFStringRef, CFPropertyListRef, CFStringRef, CFStringRef, CFStringRef);
+static int (*CFAppSync)(CFStringRef);
+static CFNumberRef (*CFNumCreate)(void *, int, const void *);
+static int (*CFNumGetDouble)(CFNumberRef, int, double *);
+static int (*CFNumGetInt)(CFNumberRef, int, int *);
+static unsigned long (*CFGetTypeID)(CFTypeRef);
+static unsigned long (*CFNumTypeID)(void);
+static unsigned long (*CFBoolTypeID)(void);
+static unsigned long (*CFDictTypeID)(void);
+static int (*CFEq)(CFTypeRef, CFTypeRef);
+static void (*CFRel)(CFTypeRef);
+static CFPropertyListRef (*CFPLCreateData)(CFDataRef, unsigned int, void **);
+static CFMutableDataRef (*CFDataCreateMutable)(void *, unsigned long);
+static const UInt8 *(*CFDataGetBytesPtr)(CFDataRef);
+static unsigned long (*CFDataGetLength)(CFDataRef);
+static void (*CFDataAppendBytes)(CFMutableDataRef, const UInt8 *, unsigned long);
+static CFDictionaryRef (*CFDictCreate)(void *, const void **, const void **, unsigned long, void *);
+static CFTypeRef (*CFDictGetValue)(CFDictionaryRef, CFStringRef);
+static CFDataRef (*CFDataCreate)(void *, const UInt8 *, unsigned long);
+static CFStringRef kCurUser, kAnyHost;
+
+/* ImageIO / CoreGraphics */
+static CGImageSourceRef (*CGSrcCreateData)(CFDataRef, CFDictionaryRef);
+static CGImageRef (*CGSrcCreateImage)(CGImageSourceRef, unsigned long, CFDictionaryRef);
+static unsigned long (*CGImageGetWidth)(CGImageRef);
+static unsigned long (*CGImageGetHeight)(CGImageRef);
+static CGColorSpaceRef (*CGColorSpaceDeviceRGB)(void);
+static CGContextRef (*CGBitmapCtxCreate)(void *, unsigned long, unsigned long, unsigned long,
+                                         unsigned long, CGColorSpaceRef, unsigned int);
+static UInt8 *(*CGBitmapCtxGetData)(CGContextRef);
+static CGImageRef (*CGBitmapCtxCreateImage)(CGContextRef);
+static void (*CGContextDrawImage)(CGContextRef, CGRect, CGImageRef);
+static void (*CGContextRelease)(CGContextRef);
+static void (*CGColorSpaceRelease)(CGColorSpaceRef);
+static void (*CGImageRelease)(CGImageRef);
+static void (*CGRelease)(CFTypeRef);
+static CGImageDestinationRef (*CGDestCreateData)(CFMutableDataRef, CFStringRef, unsigned long, CFDictionaryRef);
+static int (*CGDestAddImage)(CGImageDestinationRef, CGImageRef, CFDictionaryRef);
+static int (*CGDestFinalize)(CGImageDestinationRef);
+
+static void logline(const char *s) {
+    unsigned long n = 0;
+    while (s[n]) n++;
+    write(2, "[Retro16] ", 10);
+    write(2, s, n);
+    write(2, "\n", 1);
+}
+
+static int load_syms(void) {
+    libCF = dlopen("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation", RTLD_NOW);
+    libCG = dlopen("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics", RTLD_NOW);
+    libIO = dlopen("/System/Library/Frameworks/ImageIO.framework/ImageIO", RTLD_NOW);
+    libObjC = dlopen("/usr/lib/libobjc.A.dylib", RTLD_NOW);
+    if (!libCF || !libCG || !libIO || !libObjC) return 0;
+    objc_getClassFn = dlsym(libObjC, "objc_getClass");
+    sel_registerNameFn = dlsym(libObjC, "sel_registerName");
+    class_getInstanceMethodFn = dlsym(libObjC, "class_getInstanceMethod");
+    method_getImplementationFn = dlsym(libObjC, "method_getImplementation");
+    method_setImplementationFn = dlsym(libObjC, "method_setImplementation");
+
+    CFStr = dlsym(libCF, "CFStringCreateWithCString");
+    CFCopyAppVal = dlsym(libCF, "CFPreferencesCopyAppValue");
+    CFCopyVal = dlsym(libCF, "CFPreferencesCopyValue");
+    CFSetAppVal = dlsym(libCF, "CFPreferencesSetAppValue");
+    CFSetVal = dlsym(libCF, "CFPreferencesSetValue");
+    CFAppSync = dlsym(libCF, "CFPreferencesAppSynchronize");
+    CFNumCreate = dlsym(libCF, "CFNumberCreate");
+    CFNumGetDouble = dlsym(libCF, "CFNumberGetValue");
+    CFNumGetInt = dlsym(libCF, "CFNumberGetValue");
+    CFGetTypeID = dlsym(libCF, "CFGetTypeID");
+    CFNumTypeID = dlsym(libCF, "CFNumberGetTypeID");
+    CFBoolTypeID = dlsym(libCF, "CFBooleanGetTypeID");
+    CFDictTypeID = dlsym(libCF, "CFDictionaryGetTypeID");
+    CFEq = dlsym(libCF, "CFEqual");
+    CFRel = dlsym(libCF, "CFRelease");
+    CFPLCreateData = dlsym(libCF, "CFPropertyListCreateWithData");
+    CFDataCreateMutable = dlsym(libCF, "CFDataCreateMutable");
+    CFDataGetBytesPtr = dlsym(libCF, "CFDataGetBytePtr");
+    CFDataGetLength = dlsym(libCF, "CFDataGetLength");
+    CFDataAppendBytes = dlsym(libCF, "CFDataAppendBytes");
+    CFDictCreate = dlsym(libCF, "CFDictionaryCreate");
+    CFDictGetValue = dlsym(libCF, "CFDictionaryGetValue");
+    CFDataCreate = dlsym(libCF, "CFDataCreate");
+    kCurUser = *(CFStringRef *)dlsym(libCF, "kCFPreferencesCurrentUser");
+    kAnyHost = *(CFStringRef *)dlsym(libCF, "kCFPreferencesAnyHost");
+
+    CGSrcCreateData = dlsym(libIO, "CGImageSourceCreateWithData");
+    CGSrcCreateImage = dlsym(libIO, "CGImageSourceCreateImageAtIndex");
+    CGImageGetWidth = dlsym(libCG, "CGImageGetWidth");
+    CGImageGetHeight = dlsym(libCG, "CGImageGetHeight");
+    CGColorSpaceDeviceRGB = dlsym(libCG, "CGColorSpaceCreateDeviceRGB");
+    CGBitmapCtxCreate = dlsym(libCG, "CGBitmapContextCreate");
+    CGBitmapCtxGetData = dlsym(libCG, "CGBitmapContextGetData");
+    CGBitmapCtxCreateImage = dlsym(libCG, "CGBitmapContextCreateImage");
+    CGContextDrawImage = dlsym(libCG, "CGContextDrawImage");
+    CGContextRelease = dlsym(libCG, "CGContextRelease");
+    CGColorSpaceRelease = dlsym(libCG, "CGColorSpaceRelease");
+    CGImageRelease = dlsym(libCG, "CGImageRelease");
+    CGRelease = dlsym(libCG, "CGImageRelease");
+    CGDestCreateData = dlsym(libIO, "CGImageDestinationCreateWithData");
+    CGDestAddImage = dlsym(libIO, "CGImageDestinationAddImage");
+    CGDestFinalize = dlsym(libIO, "CGImageDestinationFinalize");
+    return CFStr && CFCopyAppVal && CFSetVal && CFAppSync && CFNumCreate && CFDataCreateMutable &&
+           CFDictGetValue && CFDataCreate && CGSrcCreateData && CGDestCreateData &&
+           CGContextDrawImage && kCurUser && kAnyHost &&
+           objc_getClassFn && sel_registerNameFn && class_getInstanceMethodFn &&
+           method_getImplementationFn && method_setImplementationFn;
+}
+
+/* ---- Preferences ---- */
+
+static CFStringRef cstr(const char *s) { return CFStr(0, s, kCFStringEncodingUTF8); }
+
+static int pref_bool(CFDictionaryRef dict, const char *key, int fallback) {
+    if (!dict) return fallback;
+    CFStringRef k = cstr(key);
+    CFTypeRef v = CFDictGetValue(dict, k);
+    CFRel(k);
+    if (!v) return fallback;
+    unsigned long t = CFGetTypeID(v);
+    if (t == CFNumTypeID()) {
+        int i = 0;
+        CFNumGetInt((CFNumberRef)v, kCFNumberSInt32Type, &i);
+        return i;
+    }
+    if (t == CFBoolTypeID()) return (int)(unsigned long)v; /* kCFBooleanTrue == (CFBooleanRef)1 */
+    return fallback;
+}
+
+static double pref_double(CFDictionaryRef dict, const char *key, double fallback) {
+    if (!dict) return fallback;
+    CFStringRef k = cstr(key);
+    CFTypeRef v = CFDictGetValue(dict, k);
+    CFRel(k);
+    if (!v || CFGetTypeID(v) != CFNumTypeID()) return fallback;
+    double d = 0;
+    CFNumGetDouble((CFNumberRef)v, kCFNumberDoubleType, &d);
+    return d;
+}
+
+static CFDictionaryRef load_tweak_prefs(void) {
+    char path[256];
+    snprintf(path, sizeof(path), "/var/mobile/Library/Preferences/com.wave.retro16.plist");
+    FILE *fp = fopen(path, "rb");
+    if (!fp) return NULL;
+    fseek(fp, 0, SEEK_END);
+    long len = ftell(fp);
+    fseek(fp, 0, SEEK_SET);
+    if (len <= 0 || len > 65536) { fclose(fp); return NULL; }
+    UInt8 *buf = malloc((unsigned long)len);
+    if (!buf) { fclose(fp); return NULL; }
+    if (fread(buf, 1, (unsigned long)len, fp) != (unsigned long)len) { free(buf); fclose(fp); return NULL; }
+    fclose(fp);
+    CFDataRef d = CFDataCreate(0, buf, (unsigned long)len);
+    free(buf);
+    if (!d) return NULL;
+    CFDictionaryRef out = (CFDictionaryRef)CFPLCreateData(d, 0, NULL);
+    CFRel(d);
+    return (out && CFGetTypeID(out) == CFDictTypeID()) ? out : NULL;
+}
+
+static const char *const kISPKeys[] = {
+    "DefaultFusionMode", "Cam0HRLTM", "EnableLTMLuts",
+    "EnableLTMStaticCLUT", "EnableLocalHist"
+};
+#define ISP_KEY_COUNT 5
+
+static void sync_isp_prefs(CFDictionaryRef prefs) {
+    CFStringRef dom = cstr("com.apple.coremedia");
+    CFStringRef backupDom = cstr("com.wave.retro16.ispbackup");
+
+    for (unsigned int i = 0; i < ISP_KEY_COUNT; i++) {
+        CFStringRef key = cstr(kISPKeys[i]);
+        /* Save the original once, before any modification. */
+        CFPropertyListRef saved = CFCopyAppVal(key, backupDom);
+        if (!saved) {
+            CFPropertyListRef orig = CFCopyVal(key, dom, kCurUser, kAnyHost);
+            if (orig) {
+                CFSetAppVal(key, orig, backupDom);
+                CFRel(orig);
+            } else {
+                /* Mark absent with an empty string sentinel. */
+                CFStringRef absent = cstr("__retro16_absent__");
+                CFSetAppVal(key, absent, backupDom);
+                CFRel(absent);
+            }
+        } else {
+            CFRel(saved);
+        }
+
+        if (pref_bool(prefs, "Enabled", 0) || pref_bool(prefs, "ISPOverrides", 0)) {
+            int applyStrict = pref_bool(prefs, "StrictLTM", 0);
+            int shouldSet = (i < 2) || applyStrict;
+            if (shouldSet) {
+                int zero = 0;
+                CFNumberRef num = CFNumCreate(0, kCFNumberSInt32Type, &zero);
+                CFSetVal(key, num, dom, kCurUser, kAnyHost);
+                CFRel(num);
+            } else {
+                CFPropertyListRef orig = CFCopyAppVal(key, backupDom);
+                CFSetVal(key, orig, dom, kCurUser, kAnyHost);
+                if (orig) CFRel(orig);
+            }
+        } else {
+            /* Revert to original. */
+            CFPropertyListRef orig = CFCopyAppVal(key, backupDom);
+            if (orig) {
+                if (!CFEq(orig, cstr("__retro16_absent__"))) {
+                    CFSetVal(key, orig, dom, kCurUser, kAnyHost);
+                } else {
+                    CFSetVal(key, NULL, dom, kCurUser, kAnyHost);
+                }
+                CFRel(orig);
+            }
+        }
+        CFRel(key);
+    }
+    CFAppSync(dom);
+    CFAppSync(backupDom);
+    CFRel(dom);
+    CFRel(backupDom);
+}
+
+/* ---- 2016 grade (pure C over RGBA bitmap) ---- */
+
+static double clamp01(double v) { return v < 0 ? 0 : (v > 1 ? 1 : v); }
+static unsigned char clamp255(double v) {
+    int i = (int)(v + 0.5);
+    return (unsigned char)(i < 0 ? 0 : (i > 255 ? 255 : i));
+}
+
+/* Lifted blacks, gentle S-curve, slightly rolled highlights (H9 approximation). */
+static double tone(double x, double strength) {
+    double black = 0.012 * strength;
+    double y = (x + black) / (1.0 + black);
+    y = y * y * (3.0 - 2.0 * y) * 0.22 + y * 0.78;
+    double roll = 0.025 * strength;
+    if (y > 1.0 - roll) y = (1.0 - roll) + (y - (1.0 - roll)) * 0.45;
+    return clamp01(y);
+}
+
+static void grade_rgba(UInt8 *px, unsigned long width, unsigned long height,
+                       double strength, double warmth, double grain) {
+    if (strength <= 0.001) return;
+    if (strength > 1.5) strength = 1.5;
+    if (warmth > 1.5) warmth = 1.5;
+    if (grain > 1.5) grain = 1.5;
+
+    double rGain = 1.0 + 0.030 * strength * warmth;
+    double gGain = 1.0 + 0.005 * strength * warmth;
+    double bGain = 1.0 - 0.040 * strength * warmth;
+    double bias = 0.006 * strength;
+    double noiseAmp = 0.040 * grain * strength * 255.0;
+    unsigned int seed = 0x2016cafeu;
+
+    /* 3-tap soft horizontal/vertical blur to undo A13 micro-sharpening. */
+    unsigned long n = width * height;
+    UInt8 *src = malloc(n * 4);
+    if (!src) return;
+    for (unsigned long i = 0; i < n * 4; i++) src[i] = px[i];
+    double blurMix = 0.45 * strength;
+    if (blurMix > 0.7) blurMix = 0.7;
+
+    for (unsigned long y = 0; y < height; y++) {
+        for (unsigned long x = 0; x < width; x++) {
+            unsigned long idx = (y * width + x) * 4;
+            double sum[3] = {0, 0, 0};
+            double wsum = 0;
+            for (int dy = -1; dy <= 1; dy++) {
+                long yy = (long)y + dy;
+                if (yy < 0 || yy >= (long)height) continue;
+                for (int dx = -1; dx <= 1; dx++) {
+                    long xx = (long)x + dx;
+                    if (xx < 0 || xx >= (long)width) continue;
+                    double w = (dx == 0 && dy == 0) ? 2.0 : 1.0;
+                    unsigned long j = ((unsigned long)yy * width + (unsigned long)xx) * 4;
+                    sum[0] += src[j] * w; sum[1] += src[j+1] * w; sum[2] += src[j+2] * w;
+                    wsum += w;
+                }
+            }
+            double c[3];
+            for (int k = 0; k < 3; k++) {
+                double orig = src[idx + k] / 255.0;
+                double blurred = sum[k] / wsum / 255.0;
+                c[k] = orig * (1.0 - blurMix) + blurred * blurMix;
+            }
+            c[0] = c[0] * rGain + bias;
+            c[1] = c[1] * gGain + bias * 0.66;
+            c[2] = c[2] * bGain + bias * 0.33;
+            double sat = 1.0 + 0.035 * strength;
+            double luma = 0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2];
+            for (int k = 0; k < 3; k++) {
+                c[k] = tone(clamp01(luma + (c[k] - luma) * sat), strength);
+            }
+            seed = seed * 1664525u + 1013904223u;
+            double noise = ((double)(seed >> 16) / 65535.0 - 0.5) * noiseAmp;
+            for (int k = 0; k < 3; k++) px[idx + k] = clamp255((c[k] * 255.0) + noise);
+            px[idx + 3] = src[idx + 3];
+        }
+    }
+    free(src);
+}
+
+static CFDataRef grade_jpeg_data(CFDataRef input, CFDictionaryRef prefs) {
+    if (!input || CFDataGetLength(input) < 64) return NULL;
+    CGImageSourceRef src = CGSrcCreateData(input, NULL);
+    if (!src) return NULL;
+    CGImageRef img = CGSrcCreateImage(src, 0, NULL);
+    CGRelease(src);
+    if (!img) return NULL;
+
+    unsigned long w = CGImageGetWidth(img), h = CGImageGetHeight(img);
+    CGColorSpaceRef cs = CGColorSpaceDeviceRGB();
+    unsigned int bmi = kCGBitmapByteOrder32Little | kCGImageAlphaNoneSkipFirst;
+    CGContextRef ctx = CGBitmapCtxCreate(NULL, w, h, 8, w * 4, cs, bmi);
+    CGColorSpaceRelease(cs);
+    if (!ctx) { CGImageRelease(img); return NULL; }
+    CGRect rect = {{0, 0}, {(double)w, (double)h}};
+    CGContextDrawImage(ctx, rect, img);
+    CGImageRelease(img);
+
+    UInt8 *px = CGBitmapCtxGetData(ctx);
+    if (px) {
+        double strength = pref_double(prefs, "LookStrength", 75.0) / 100.0;
+        double warmth = pref_double(prefs, "Warmth", 60.0) / 100.0;
+        double grain = pref_double(prefs, "Grain", 45.0) / 100.0;
+        grade_rgba(px, w, h, strength, warmth, grain);
+    }
+    CGImageRef graded = CGBitmapCtxCreateImage(ctx);
+    CGContextRelease(ctx);
+    if (!graded) return NULL;
+
+    CFMutableDataRef out = CFDataCreateMutable(0, 0);
+    CFStringRef jpegType = cstr("public.jpeg");
+    double q = pref_double(prefs, "JPEGQuality", 88.0) / 100.0;
+    if (q < 0.5) q = 0.5; else if (q > 1.0) q = 1.0;
+    CFNumberRef qNum = CFNumCreate(0, kCFNumberDoubleType, &q);
+    CFStringRef qKey = cstr("kCGImageDestinationLossyCompressionQuality");
+    const void *keys[1] = { qKey }, *vals[1] = { qNum };
+    CFDictionaryRef opts = CFDictCreate(0, keys, vals, 1, 0);
+    CGImageDestinationRef dest = CGDestCreateData(out, jpegType, 1, opts);
+    int ok = dest && CGDestAddImage(dest, graded, opts) && CGDestFinalize(dest);
+    if (dest) CGRelease(dest);
+    if (opts) CFRel(opts);
+    CFRel(qKey); CFRel(qNum); CFRel(jpegType);
+    CGImageRelease(graded);
+    if (!ok) { CFRel(out); return NULL; }
+    return out;
+}
+
+/* ---- ObjC runtime hooks ---- */
+
+static IMP origSetHDRMode = NULL;
+static IMP origIsModernHDR = NULL;
+static IMP origIsSmartHDR = NULL;
+static IMP origIsBackSmartHDR = NULL;
+static IMP origIsFrontSmartHDR = NULL;
+static IMP origFileDataRep = NULL;
+
+static void hook_setHDRMode(id self, SEL _cmd, long long mode) {
+    CFDictionaryRef prefs = load_tweak_prefs();
+    int enabled = pref_bool(prefs, "Enabled", 0);
+    int classic = pref_bool(prefs, "ClassicHDR", 1);
+    if (enabled && classic) {
+        mode = (long long)pref_double(prefs, "HDRModeValue", 0.0);
+    }
+    if (prefs) CFRel(prefs);
+    ((void (*)(id, SEL, long long))origSetHDRMode)(self, _cmd, mode);
+}
+
+static int hook_modernHDR(id self, SEL _cmd) {
+    CFDictionaryRef prefs = load_tweak_prefs();
+    int enabled = pref_bool(prefs, "Enabled", 0), classic = pref_bool(prefs, "ClassicHDR", 1);
+    if (prefs) CFRel(prefs);
+    return (enabled && classic) ? 0 : ((int (*)(id, SEL))origIsModernHDR)(self, _cmd);
+}
+static int hook_smartHDR(id self, SEL _cmd) {
+    CFDictionaryRef prefs = load_tweak_prefs();
+    int enabled = pref_bool(prefs, "Enabled", 0), classic = pref_bool(prefs, "ClassicHDR", 1);
+    if (prefs) CFRel(prefs);
+    return (enabled && classic) ? 0 : ((int (*)(id, SEL))origIsSmartHDR)(self, _cmd);
+}
+static int hook_backSmartHDR(id self, SEL _cmd) {
+    CFDictionaryRef prefs = load_tweak_prefs();
+    int enabled = pref_bool(prefs, "Enabled", 0), classic = pref_bool(prefs, "ClassicHDR", 1);
+    if (prefs) CFRel(prefs);
+    return (enabled && classic) ? 0 : ((int (*)(id, SEL))origIsBackSmartHDR)(self, _cmd);
+}
+static int hook_frontSmartHDR(id self, SEL _cmd) {
+    CFDictionaryRef prefs = load_tweak_prefs();
+    int enabled = pref_bool(prefs, "Enabled", 0), classic = pref_bool(prefs, "ClassicHDR", 1);
+    if (prefs) CFRel(prefs);
+    return (enabled && classic) ? 0 : ((int (*)(id, SEL))origIsFrontSmartHDR)(self, _cmd);
+}
+
+/* AVCapturePhoto -isRawPhoto uses an ObjC BOOL; call via IMP. */
+static int photo_is_raw(id self, SEL cmd) {
+    Class cls = objc_getClass("AVCapturePhoto");
+    Method m = class_getInstanceMethod(cls, sel_registerName("isRawPhoto"));
+    if (!m) return 0;
+    return ((int (*)(id, SEL))method_getImplementation(m))(self, cmd);
+}
+
+static CFDataRef hook_fileDataRep(id self, SEL _cmd) {
+    CFDataRef orig = ((CFDataRef (*)(id, SEL))origFileDataRep)(self, _cmd);
+    CFDictionaryRef prefs = load_tweak_prefs();
+    int enabled = pref_bool(prefs, "Enabled", 0);
+    if (!enabled || !orig || photo_is_raw(self, sel_registerName("isRawPhoto"))) {
+        if (prefs) CFRel(prefs);
+        return orig;
+    }
+    CFDataRef graded = grade_jpeg_data(orig, prefs);
+    if (prefs) CFRel(prefs);
+    if (!graded) return orig;
+    Class nsobjc = objc_getClass("NSObject");
+    Method autoreleaseMethod = nsobjc ? class_getInstanceMethod(nsobjc, sel_registerName("autorelease")) : NULL;
+    if (autoreleaseMethod) {
+        return ((CFDataRef (*)(id, SEL))method_getImplementation(autoreleaseMethod))((id)graded, sel_registerName("autorelease"));
+    }
+    return graded;
+}
+
+static void hook_method(const char *clsName, const char *selName, IMP replacement, IMP *save) {
+    Class cls = objc_getClass(clsName);
+    if (!cls) return;
+    Method m = class_getInstanceMethod(cls, sel_registerName(selName));
+    if (!m) return;
+    *save = method_getImplementation(m);
+    method_setImplementation(m, replacement);
+}
+
+__attribute__((constructor)) static void retro16_init(void) {
+    if (!load_syms()) { logline("symbol load FAILED"); return; }
+    const char *proc = getprogname();
+    logline(proc ? proc : "unknown");
+
+    CFDictionaryRef prefs = load_tweak_prefs();
+    if (prefs && (pref_bool(prefs, "Enabled", 0) || pref_bool(prefs, "ISPOverrides", 0))) {
+        sync_isp_prefs(prefs);
+        logline("ISP prefs applied");
+    }
+    if (prefs) CFRel(prefs);
+
+    hook_method("AVCapturePhotoSettings", "setHDRMode:", (IMP)hook_setHDRMode, &origSetHDRMode);
+    hook_method("CAMCaptureCapabilities", "isModernHDRSupported", (IMP)hook_modernHDR, &origIsModernHDR);
+    hook_method("CAMCaptureCapabilities", "isSmartHDRSupported", (IMP)hook_smartHDR, &origIsSmartHDR);
+    hook_method("CAMCaptureCapabilities", "isBackSmartHDRSupported", (IMP)hook_backSmartHDR, &origIsBackSmartHDR);
+    hook_method("CAMCaptureCapabilities", "isFrontSmartHDRSupported", (IMP)hook_frontSmartHDR, &origIsFrontSmartHDR);
+    hook_method("AVCapturePhoto", "fileDataRepresentation", (IMP)hook_fileDataRep, &origFileDataRep);
+    logline("ready");
+}
