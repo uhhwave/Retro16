@@ -133,9 +133,10 @@ static void *const kRetroGradedImageKey = &kRetroGradedImageKey;
         %init(CameraUIHooks);
     }
 
-    // applecamerad is root and loads H10ISP.mediacapture; writing com.apple.coremedia
-    // preferences from this process reaches H10ISPGetCFPreferenceNumber on the next
-    // capture session without patching any firmware or ISP code.
+    // applecamerad runs as mobile (verified via launchctl on iOS 15.1) and loads
+    // H10ISP.mediacapture; writing com.apple.coremedia preferences from this process
+    // reaches H10ISPGetCFPreferenceNumber on the next capture session without patching
+    // any firmware or ISP code.
     const char *proc = getprogname();
     if (proc && strcmp(proc, "applecamerad") == 0) {
         [RetroISP syncFromPreferences];
