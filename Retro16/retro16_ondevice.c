@@ -184,11 +184,14 @@ static int load_syms(void) {
 
 /* ---- Preferences ---- */
 
-static CFStringRef cstr(const char *s) { return CFStr(0, s, kCFStringEncodingUTF8); }
+static CFStringRef cstr(const char *s) {
+    return CFStr ? CFStr(0, s, kCFStringEncodingUTF8) : NULL;
+}
 
 static int pref_bool(CFDictionaryRef dict, const char *key, int fallback) {
     if (!dict) return fallback;
     CFStringRef k = cstr(key);
+    if (!k || !CFDictGetValue) return fallback;
     CFTypeRef v = CFDictGetValue(dict, k);
     CFRel(k);
     if (!v) return fallback;
@@ -205,6 +208,7 @@ static int pref_bool(CFDictionaryRef dict, const char *key, int fallback) {
 static double pref_double(CFDictionaryRef dict, const char *key, double fallback) {
     if (!dict) return fallback;
     CFStringRef k = cstr(key);
+    if (!k || !CFDictGetValue || !CFNumTypeID) return fallback;
     CFTypeRef v = CFDictGetValue(dict, k);
     CFRel(k);
     if (!v || CFGetTypeID(v) != CFNumTypeID()) return fallback;
