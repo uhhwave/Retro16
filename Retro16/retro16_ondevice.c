@@ -600,29 +600,42 @@ static CFDataRef grade_jpeg_data(CFDataRef input, CFDictionaryRef prefs) {
    AVAssetReader's IOSurface buffers are read-only, so in-place writes are lost.
    Returns a new sample buffer (caller releases), or the original on failure. */
 static void *grade_sample_buffer(void *sbuf, CFDictionaryRef prefs, unsigned long *frameCount) {
+#define GRADE_FAIL(tag) do { static int logged_##tag = 0; if (!logged_##tag) { logged_##tag = 1; logline("movie grade fail " #tag); } } while (0)
     if (!sbuf || !CMSampleBufferGetImageBuffer || !CVPixelBufferCreate ||
-        !CMSampleBufferCreateReadyWithImageBuffer || !CMSampleBufferGetSampleTimingInfo) return sbuf;
+        !CMSampleBufferCreateReadyWithImageBuffer || !CMSampleBufferGetSampleTimingInfo) { GRADE_FAIL(symbols); return sbuf; }
     void *srcPB = CMSampleBufferGetImageBuffer(sbuf);
-    if (!srcPB || !CVPixelBufferLockBaseAddress || !CVPixelBufferGetBaseAddressOfPlane) return sbuf;
+    if (!srcPB || !CVPixelBufferLockBaseAddress || !CVPixelBufferGetBaseAddressOfPlane) { GRADE_FAIL(srcPB); return sbuf; }
     unsigned int fmt = CVPixelBufferGetPixelFormatType ? CVPixelBufferGetPixelFormatType(srcPB) : 0;
-    if (fmt != FMT_420V && fmt != FMT_420F && fmt != FMT_BGRA) return sbuf;
+    if (fmt != FMT_420V && fmt != FMT_420F && fmt != FMT_BGRA) { GRADE_FAIL(fmt); return sbuf; }
 
     double strength = pref_double(prefs, "LookStrength", 75.0) / 100.0;
     double warmth = pref_double(prefs, "Warmth", 60.0) / 100.0;
     double grain = pref_double(prefs, "Grain", 45.0) / 100.0;
-    if (strength <= 0.001) return sbuf;
+    if (strength <= 0.001) { GRADE_FAIL(strength); return sbuf; }
     if (strength > 1.5) strength = 1.5;
     if (warmth > 1.5) warmth = 1.5;
     if (grain > 1.5) grain = 1.5;
 
     unsigned long w = CVPixelBufferGetWidth(srcPB);
     unsigned long h = CVPixelBufferGetHeight(srcPB);
-    if (!w || !h) return sbuf;
+    if (!w || !h) { GRADE_FAIL(size); return sbuf; }
     void *dstPB = NULL;
-    if (CVPixelBufferCreate(NULL, w, h, fmt, NULL, &dstPB) != 0 || !dstPB) return sbuf;
+    int createRet = CVPixelBufferCreate(NULL, w, h, fmt, NULL, &dstPB);
+    if (createRet != 0 || !dstPB) {
+        char m[120];
+        snprintf(m, sizeof(m), "movie grade fail create ret=%d", createRet);
+        static int loggedCreate = 0;
+        if (!loggedCreate) { loggedCreate = 1; logline(m); }
+        return sbuf;
+    }
 
-    if (CVPixelBufferLockBaseAddress(srcPB, 1) != 0 ||
-        CVPixelBufferLockBaseAddress(dstPB, 0) != 0) {
+    int lockSrc = CVPixelBufferLockBaseAddress(srcPB, 1);
+    int lockDst = CVPixelBufferLockBaseAddress(dstPB, 0);
+    if (lockSrc != 0 || lockDst != 0) {
+        char m[120];
+        snprintf(m, sizeof(m), "movie grade fail lock src=%d dst=%d", lockSrc, lockDst);
+        static int loggedLock = 0;
+        if (!loggedLock) { loggedLock = 1; logline(m); }
         CVPixelBufferUnlockBaseAddress(srcPB, 1);
         CVPixelBufferUnlockBaseAddress(dstPB, 0);
         CFRel(dstPB);
@@ -683,14 +696,22 @@ static void *grade_sample_buffer(void *sbuf, CFDictionaryRef prefs, unsigned lon
 
     void *fmtDesc = CMSampleBufferGetFormatDescription ? CMSampleBufferGetFormatDescription(sbuf) : NULL;
     unsigned char timing[72];
-    if (!fmtDesc || CMSampleBufferGetSampleTimingInfo(sbuf, 0, timing) != 0) {
+    int timingRet = fmtDesc ? CMSampleBufferGetSampleTimingInfo(sbuf, 0, timing) : -99;
+    if (!fmtDesc || timingRet != 0) {
+        char m[120];
+        snprintf(m, sizeof(m), "movie grade fail timing fmtDesc=%d ret=%d", fmtDesc ? 1 : 0, timingRet);
+        GRADE_FAIL(timing);
+        logline(m);
         CFRel(dstPB);
         return sbuf;
     }
     void *outSbuf = NULL;
-    if (CMSampleBufferCreateReadyWithImageBuffer(NULL, dstPB, fmtDesc, timing, &outSbuf) != 0 || !outSbuf) {
+    int createBufRet = CMSampleBufferCreateReadyWithImageBuffer(NULL, dstPB, fmtDesc, timing, &outSbuf);
+    if (createBufRet != 0 || !outSbuf) {
+        char m[120];
+        snprintf(m, sizeof(m), "movie grade fail outSbuf ret=%d", createBufRet);
         static int failLogged = 0;
-        if (!failLogged) { failLogged = 1; logline("movie sample buffer create failed"); }
+        if (!failLogged) { failLogged = 1; logline(m); }
         CFRel(dstPB);
         return sbuf;
     }
