@@ -849,8 +849,10 @@ static void grade_movie_path(const char *path, CFDictionaryRef prefs, char *outP
         CFRel(firstBuf);
         return;
     }
-    /* kCMTimeZero = {value=0, timescale=1, flags=0, epoch=0} in three arm64 x-registers. */
-    OBJC_MSG(writer, "startSessionAtSourceTime:", (long long)0, (long long)1, (long long)0);
+    /* CMTime (24 bytes) is passed by pointer on arm64; use CoreMedia's kCMTimeZero. */
+    const void *cmZero = libCM ? dlsym(libCM, "kCMTimeZero") : NULL;
+    struct { long long value; int timescale; unsigned int flags; long long epoch; } localZero = {0, 0, 1, 0};
+    OBJC_MSG(writer, "startSessionAtSourceTime:", (id)(cmZero ? cmZero : (const void *)&localZero));
 
     unsigned long frames = 0;
     void *sbuf = firstBuf;
