@@ -27,6 +27,8 @@ extern int fseek(FILE *, long, int);
 extern long ftell(FILE *);
 extern int fclose(FILE *);
 extern size_t fread(void *, size_t, size_t, FILE *);
+extern size_t fwrite(const void *, size_t, size_t, FILE *);
+extern int remove(const char *);
 extern void *malloc(size_t);
 extern void free(void *);
 
@@ -47,6 +49,7 @@ extern void *dlsym(void *, const char *);
 extern long write(int, const void *, unsigned long);
 extern int snprintf(char *, unsigned long, const char *, ...);
 extern const char *getprogname(void);
+extern int strcmp(const char *, const char *);
 static Class (*objc_getClassFn)(const char *);
 static SEL (*sel_registerNameFn)(const char *);
 static Method (*class_getInstanceMethodFn)(Class, SEL);
@@ -81,10 +84,11 @@ static int (*CFNumGetInt)(CFNumberRef, int, int *);
 static unsigned long (*CFGetTypeID)(CFTypeRef);
 static unsigned long (*CFNumTypeID)(void);
 static unsigned long (*CFBoolTypeID)(void);
+static int (*CFBoolGetValue)(CFTypeRef);
 static unsigned long (*CFDictTypeID)(void);
 static int (*CFEq)(CFTypeRef, CFTypeRef);
 static void (*CFRel)(CFTypeRef);
-static CFPropertyListRef (*CFPLCreateData)(CFDataRef, unsigned int, void **);
+static CFPropertyListRef (*CFPLCreateData)(void *, CFDataRef, unsigned int, unsigned int *, void **);
 static CFMutableDataRef (*CFDataCreateMutable)(void *, unsigned long);
 static const UInt8 *(*CFDataGetBytesPtr)(CFDataRef);
 static unsigned long (*CFDataGetLength)(CFDataRef);
@@ -119,6 +123,8 @@ static void logline(const char *s) {
     write(2, "[Retro16] ", 10);
     write(2, s, n);
     write(2, "\n", 1);
+    FILE *f = fopen("/tmp/retro16.log", "a");
+    if (f) { fwrite("[Retro16] ", 1, 10, f); fwrite(s, 1, n, f); fwrite("\n", 1, 1, f); fclose(f); }
 }
 
 static int load_syms(void) {
@@ -145,6 +151,7 @@ static int load_syms(void) {
     CFGetTypeID = dlsym(libCF, "CFGetTypeID");
     CFNumTypeID = dlsym(libCF, "CFNumberGetTypeID");
     CFBoolTypeID = dlsym(libCF, "CFBooleanGetTypeID");
+    CFBoolGetValue = dlsym(libCF, "CFBooleanGetValue");
     CFDictTypeID = dlsym(libCF, "CFDictionaryGetTypeID");
     CFEq = dlsym(libCF, "CFEqual");
     CFRel = dlsym(libCF, "CFRelease");
@@ -201,7 +208,7 @@ static int pref_bool(CFDictionaryRef dict, const char *key, int fallback) {
         CFNumGetInt((CFNumberRef)v, kCFNumberSInt32Type, &i);
         return i;
     }
-    if (t == CFBoolTypeID()) return (int)(unsigned long)v; /* kCFBooleanTrue == (CFBooleanRef)1 */
+    if (t == CFBoolTypeID() && CFBoolGetValue) return CFBoolGetValue(v);
     return fallback;
 }
 
@@ -233,7 +240,7 @@ static CFDictionaryRef load_tweak_prefs(void) {
     CFDataRef d = CFDataCreate(0, buf, (unsigned long)len);
     free(buf);
     if (!d) return NULL;
-    CFDictionaryRef out = (CFDictionaryRef)CFPLCreateData(d, 0, NULL);
+    CFDictionaryRef out = (CFDictionaryRef)CFPLCreateData(0, d, 0, NULL, NULL);
     CFRel(d);
     return (out && CFGetTypeID(out) == CFDictTypeID()) ? out : NULL;
 }
@@ -244,60 +251,116 @@ static const char *const kISPKeys[] = {
 };
 #define ISP_KEY_COUNT 5
 
+#define COREMEDIA_PATH "/var/mobile/Library/Preferences/com.apple.coremedia.plist"
+#define BACKUP_PATH "/var/mobile/Library/Preferences/com.wave.retro16.ispbackup.plist"
+
+static CFDictionaryRef load_plist_file(const char *path) {
+    FILE *fp = fopen(path, "rb");
+    if (!fp) return NULL;
+    fseek(fp, 0, SEEK_END);
+    long len = ftell(fp);
+    fseek(fp, 0, SEEK_SET);
+    if (len <= 0 || len > 1048576) { fclose(fp); return NULL; }
+    UInt8 *buf = malloc((unsigned long)len);
+    if (!buf) { fclose(fp); return NULL; }
+    size_t got = fread(buf, 1, (unsigned long)len, fp);
+    fclose(fp);
+    if (got != (unsigned long)len) { free(buf); return NULL; }
+    CFDataRef d = CFDataCreate(0, buf, (unsigned long)len);
+    free(buf);
+    if (!d) return NULL;
+    CFPropertyListRef pl = CFPLCreateData(0, d, 0, NULL, NULL);
+    CFRel(d);
+    return (pl && CFGetTypeID(pl) == CFDictTypeID()) ? (CFDictionaryRef)pl : NULL;
+}
+
+static int copy_file(const char *src, const char *dst) {
+    FILE *in = fopen(src, "rb");
+    if (!in) return 0;
+    fseek(in, 0, SEEK_END);
+    long len = ftell(in);
+    fseek(in, 0, SEEK_SET);
+    if (len < 0 || len > 1048576) { fclose(in); return 0; }
+    UInt8 *buf = malloc((unsigned long)len);
+    if (!buf) { fclose(in); return 0; }
+    size_t got = len ? fread(buf, 1, (unsigned long)len, in) : 0;
+    fclose(in);
+    if (got != (unsigned long)len) { free(buf); return 0; }
+    FILE *out = fopen(dst, "wb");
+    if (!out) { free(buf); return 0; }
+    int ok = (!len || fwrite(buf, 1, (unsigned long)len, out) == (unsigned long)len);
+    fclose(out);
+    free(buf);
+    return ok;
+}
+
 static void sync_isp_prefs(CFDictionaryRef prefs) {
     CFStringRef dom = cstr("com.apple.coremedia");
-    CFStringRef backupDom = cstr("com.wave.retro16.ispbackup");
+    int active = pref_bool(prefs, "Enabled", 0) || pref_bool(prefs, "ISPOverrides", 0);
+    int applyStrict = pref_bool(prefs, "StrictLTM", 0);
+
+    CFDictionaryRef backup = load_plist_file(BACKUP_PATH);
+    if (!active) {
+        /* Restore each key's original value from the backup snapshot. */
+        for (unsigned int i = 0; i < ISP_KEY_COUNT; i++) {
+            CFStringRef key = cstr(kISPKeys[i]);
+            CFPropertyListRef orig = backup ? CFDictGetValue(backup, key) : NULL;
+            CFSetVal(key, orig, dom, kCurUser, kAnyHost);
+            CFRel(key);
+        }
+        CFAppSync(dom);
+        copy_file(BACKUP_PATH, COREMEDIA_PATH);
+        if (backup) CFRel(backup);
+        remove(BACKUP_PATH);
+        CFRel(dom);
+        logline("ISP prefs restored");
+        return;
+    }
+
+    /* Snapshot the original file once, before the first write. */
+    FILE *bak = fopen(BACKUP_PATH, "rb");
+    if (bak) {
+        fclose(bak);
+    } else {
+        FILE *cur = fopen(COREMEDIA_PATH, "rb");
+        if (cur) {
+            fclose(cur);
+            copy_file(COREMEDIA_PATH, BACKUP_PATH);
+        } else {
+            /* No pre-existing file: empty backup marks "nothing to restore". */
+            FILE *empty = fopen(BACKUP_PATH, "wb");
+            if (empty) fclose(empty);
+        }
+    }
 
     for (unsigned int i = 0; i < ISP_KEY_COUNT; i++) {
+        int shouldSet = (i < 2) || applyStrict;
+        if (!shouldSet) continue;
         CFStringRef key = cstr(kISPKeys[i]);
-        /* Save the original once, before any modification. */
-        CFPropertyListRef saved = CFCopyAppVal(key, backupDom);
-        if (!saved) {
-            CFPropertyListRef orig = CFCopyVal(key, dom, kCurUser, kAnyHost);
-            if (orig) {
-                CFSetAppVal(key, orig, backupDom);
-                CFRel(orig);
-            } else {
-                /* Mark absent with an empty string sentinel. */
-                CFStringRef absent = cstr("__retro16_absent__");
-                CFSetAppVal(key, absent, backupDom);
-                CFRel(absent);
-            }
+        CFPropertyListRef orig = backup ? CFDictGetValue(backup, key) : NULL;
+        if (orig) {
+            CFSetVal(key, orig, dom, kCurUser, kAnyHost);
         } else {
-            CFRel(saved);
-        }
-
-        if (pref_bool(prefs, "Enabled", 0) || pref_bool(prefs, "ISPOverrides", 0)) {
-            int applyStrict = pref_bool(prefs, "StrictLTM", 0);
-            int shouldSet = (i < 2) || applyStrict;
-            if (shouldSet) {
-                int zero = 0;
-                CFNumberRef num = CFNumCreate(0, kCFNumberSInt32Type, &zero);
-                CFSetVal(key, num, dom, kCurUser, kAnyHost);
-                CFRel(num);
-            } else {
-                CFPropertyListRef orig = CFCopyAppVal(key, backupDom);
-                CFSetVal(key, orig, dom, kCurUser, kAnyHost);
-                if (orig) CFRel(orig);
-            }
-        } else {
-            /* Revert to original. */
-            CFPropertyListRef orig = CFCopyAppVal(key, backupDom);
-            if (orig) {
-                if (!CFEq(orig, cstr("__retro16_absent__"))) {
-                    CFSetVal(key, orig, dom, kCurUser, kAnyHost);
-                } else {
-                    CFSetVal(key, NULL, dom, kCurUser, kAnyHost);
-                }
-                CFRel(orig);
-            }
+            int zero = 0;
+            CFNumberRef num = CFNumCreate(0, kCFNumberSInt32Type, &zero);
+            CFSetVal(key, num, dom, kCurUser, kAnyHost);
+            CFRel(num);
         }
         CFRel(key);
     }
-    CFAppSync(dom);
-    CFAppSync(backupDom);
+    if (backup) CFRel(backup);
+    int synced = CFAppSync(dom);
+    CFStringRef k = cstr("DefaultFusionMode");
+    CFPropertyListRef check = CFCopyVal(k, dom, kCurUser, kAnyHost);
+    CFNumberRef cn = (check && CFGetTypeID(check) == CFNumTypeID()) ? (CFNumberRef)check : NULL;
+    int cv = -1;
+    if (cn) CFNumGetInt(cn, kCFNumberSInt32Type, &cv);
+    char msg[128];
+    snprintf(msg, sizeof(msg), "sync=%d DefaultFusionMode=%d", synced, cv);
+    logline(msg);
+    if (check) CFRel(check);
+    if (k) CFRel(k);
     CFRel(dom);
-    CFRel(backupDom);
 }
 
 /* ---- 2016 grade (pure C over RGBA bitmap) ---- */
@@ -514,17 +577,21 @@ __attribute__((constructor)) static void retro16_init(void) {
     logline(proc ? proc : "unknown");
 
     CFDictionaryRef prefs = load_tweak_prefs();
-    if (prefs && (pref_bool(prefs, "Enabled", 0) || pref_bool(prefs, "ISPOverrides", 0))) {
+    logline(prefs ? "prefs loaded" : "prefs NULL");
+    if (prefs) {
         sync_isp_prefs(prefs);
-        logline("ISP prefs applied");
+        logline("ISP prefs synced");
+        CFRel(prefs);
     }
-    if (prefs) CFRel(prefs);
 
-    hook_method("AVCapturePhotoSettings", "setHDRMode:", (IMP)hook_setHDRMode, &origSetHDRMode);
-    hook_method("CAMCaptureCapabilities", "isModernHDRSupported", (IMP)hook_modernHDR, &origIsModernHDR);
-    hook_method("CAMCaptureCapabilities", "isSmartHDRSupported", (IMP)hook_smartHDR, &origIsSmartHDR);
-    hook_method("CAMCaptureCapabilities", "isBackSmartHDRSupported", (IMP)hook_backSmartHDR, &origIsBackSmartHDR);
-    hook_method("CAMCaptureCapabilities", "isFrontSmartHDRSupported", (IMP)hook_frontSmartHDR, &origIsFrontSmartHDR);
-    hook_method("AVCapturePhoto", "fileDataRepresentation", (IMP)hook_fileDataRep, &origFileDataRep);
+    if (proc && strcmp(proc, "Camera") == 0) {
+        hook_method("AVCapturePhotoSettings", "setHDRMode:", (IMP)hook_setHDRMode, &origSetHDRMode);
+        hook_method("CAMCaptureCapabilities", "isModernHDRSupported", (IMP)hook_modernHDR, &origIsModernHDR);
+        hook_method("CAMCaptureCapabilities", "isSmartHDRSupported", (IMP)hook_smartHDR, &origIsSmartHDR);
+        hook_method("CAMCaptureCapabilities", "isBackSmartHDRSupported", (IMP)hook_backSmartHDR, &origIsBackSmartHDR);
+        hook_method("CAMCaptureCapabilities", "isFrontSmartHDRSupported", (IMP)hook_frontSmartHDR, &origIsFrontSmartHDR);
+        hook_method("AVCapturePhoto", "fileDataRepresentation", (IMP)hook_fileDataRep, &origFileDataRep);
+        logline("camera hooks installed");
+    }
     logline("ready");
 }
