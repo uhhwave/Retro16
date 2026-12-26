@@ -739,6 +739,10 @@ __attribute__((constructor)) static void retro16_init(void) {
     const char *proc = getprogname();
     logline(proc ? proc : "unknown");
 
+    if (proc && strcmp(proc, "applecamerad") == 0) {
+        /* applecamerad is unsandboxed: mirror Settings prefs to JB path for sandboxed Camera. */
+        copy_file(PREFS_MOBILE, PREFS_JB);
+    }
     CFDictionaryRef prefs = load_tweak_prefs();
     logline(prefs ? "prefs loaded" : "prefs NULL");
     if (prefs) {
