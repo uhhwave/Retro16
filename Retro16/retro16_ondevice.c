@@ -718,7 +718,9 @@ static void grade_movie_path(const char *path, CFDictionaryRef prefs) {
     }
 
     logline("movie stage 4a settings");
-    id fmtHint = OBJC_MSG0(vTrack, "formatDescription");
+    id fds = OBJC_MSG0(vTrack, "formatDescriptions");
+    id fmtHint = (fds && (NSInteger)OBJC_MSG0(fds, "count") > 0)
+        ? OBJC_MSG(fds, "objectAtIndex:", 0UL) : NULL;
     const char *wKeys[] = { "AVVideoCodecKey" };
     id wVals[] = { ns_str("avc1") };
     id wSettings = ns_dict(wKeys, wVals, 1);
