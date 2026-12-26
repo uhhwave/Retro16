@@ -928,6 +928,11 @@ static void grade_movie_path(const char *path, CFDictionaryRef prefs, char *outP
              OBJC_MSG(objc_getClass("NSNumber"), "numberWithLongLong:", vw), (id)kWidth);
     OBJC_MSG(wSettings, "setObject:forKey:",
              OBJC_MSG(objc_getClass("NSNumber"), "numberWithLongLong:", vh), (id)kHeight);
+    if (fmtKey) {
+        int pf420 = (int)FMT_420F;
+        CFNumberRef pfN = CFNumCreate ? CFNumCreate(0, kCFNumberSInt32Type, &pf420) : NULL;
+        if (pfN) { OBJC_MSG(wSettings, "setObject:forKey:", (id)pfN, (id)fmtKey); CFRel(pfN); }
+    }
     id wDesc = OBJC_MSG0(wSettings, "description");
     const char *wStr = wDesc ? ((const char *(*)(id, SEL))objc_msgSendFn)(wDesc, sel_registerName("UTF8String")) : "(null)";
     char wlog[256];
@@ -983,8 +988,9 @@ static void grade_movie_path(const char *path, CFDictionaryRef prefs, char *outP
                           wIn, attrs);
     if (pfNum) CFRel(pfNum);
     void *pool = adaptor ? OBJC_MSG0(adaptor, "pixelBufferPool") : NULL;
-    char apm[100];
-    snprintf(apm, sizeof(apm), "movie adaptor=%d pool=%d", adaptor ? 1 : 0, pool ? 1 : 0);
+    char apm[160];
+    snprintf(apm, sizeof(apm), "movie adaptor=%d pool=%d fmtKey=%d pfNum=%d attrs=%d",
+             adaptor ? 1 : 0, pool ? 1 : 0, fmtKey ? 1 : 0, pfNum ? 1 : 0, attrs ? 1 : 0);
     logline(apm);
     logline("movie stage 4d audio input");
     void *firstAudioBuf = NULL;
