@@ -150,6 +150,7 @@ static void *(*CMSampleBufferGetImageBuffer)(void *);
 static void *(*CMSampleBufferGetFormatDescription)(void *);
 static int (*CMSampleBufferGetSampleTimingInfo)(void *, unsigned long, void *);
 static int (*CMSampleBufferCreateReadyWithImageBuffer)(void *, void *, void *, const void *, void **);
+static int (*CMVideoFormatDescriptionCreateForImageBuffer)(void *, void *, void **);
 static int (*CVPixelBufferCreate)(void *, unsigned long, unsigned long, unsigned int, void *, void **);
 static int (*CVPixelBufferLockBaseAddress)(void *, unsigned long);
 static int (*CVPixelBufferUnlockBaseAddress)(void *, unsigned long);
@@ -241,6 +242,7 @@ static int load_syms(void) {
         CMSampleBufferGetFormatDescription = dlsym(libCM, "CMSampleBufferGetFormatDescription");
         CMSampleBufferGetSampleTimingInfo = dlsym(libCM, "CMSampleBufferGetSampleTimingInfo");
         CMSampleBufferCreateReadyWithImageBuffer = dlsym(libCM, "CMSampleBufferCreateReadyWithImageBuffer");
+        CMVideoFormatDescriptionCreateForImageBuffer = dlsym(libCM, "CMVideoFormatDescriptionCreateForImageBuffer");
         CVPixelBufferCreate = dlsym(libCV, "CVPixelBufferCreate");
         CVPixelBufferLockBaseAddress = dlsym(libCV, "CVPixelBufferLockBaseAddress");
         CVPixelBufferUnlockBaseAddress = dlsym(libCV, "CVPixelBufferUnlockBaseAddress");
@@ -694,12 +696,14 @@ static void *grade_sample_buffer(void *sbuf, CFDictionaryRef prefs, unsigned lon
     CVPixelBufferUnlockBaseAddress(srcPB, 1);
     CVPixelBufferUnlockBaseAddress(dstPB, 0);
 
-    void *fmtDesc = CMSampleBufferGetFormatDescription ? CMSampleBufferGetFormatDescription(sbuf) : NULL;
+    void *fmtDesc = NULL;
+    int fdRet = CMVideoFormatDescriptionCreateForImageBuffer
+        ? CMVideoFormatDescriptionCreateForImageBuffer(NULL, dstPB, &fmtDesc) : -99;
     unsigned char timing[72];
-    int timingRet = fmtDesc ? CMSampleBufferGetSampleTimingInfo(sbuf, 0, timing) : -99;
-    if (!fmtDesc || timingRet != 0) {
+    int timingRet = (fdRet == 0 && fmtDesc) ? CMSampleBufferGetSampleTimingInfo(sbuf, 0, timing) : -99;
+    if (fdRet != 0 || !fmtDesc || timingRet != 0) {
         char m[120];
-        snprintf(m, sizeof(m), "movie grade fail timing fmtDesc=%d ret=%d", fmtDesc ? 1 : 0, timingRet);
+        snprintf(m, sizeof(m), "movie grade fail timing fdRet=%d ret=%d", fdRet, timingRet);
         GRADE_FAIL(timing);
         logline(m);
         CFRel(dstPB);
@@ -715,6 +719,7 @@ static void *grade_sample_buffer(void *sbuf, CFDictionaryRef prefs, unsigned lon
         CFRel(dstPB);
         return sbuf;
     }
+    if (fmtDesc) CFRel(fmtDesc);
     CFRel(dstPB);
     (*frameCount)++;
     return outSbuf;
