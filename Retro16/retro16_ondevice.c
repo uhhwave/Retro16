@@ -794,7 +794,13 @@ static void grade_movie_path(const char *path, CFDictionaryRef prefs) {
     char wmLog[160];
     snprintf(wmLog, sizeof(wmLog), "movie wIn mediaType=%s", wmS ? wmS : "(null)");
     logline(wmLog);
-    BOOL wAdded = (BOOL)(NSInteger)OBJC_MSG(writer, "addInput:", wIn);
+    unsigned long addRet = (unsigned long)OBJC_MSG(writer, "addInput:", wIn);
+    BOOL wAdded = (BOOL)(addRet & 0xff);
+    id inputs = OBJC_MSG0(writer, "inputs");
+    long inputCount = inputs ? (long)(NSInteger)OBJC_MSG0(inputs, "count") : -1;
+    char ar[120];
+    snprintf(ar, sizeof(ar), "movie addInput ret=%lu inputs=%ld", addRet, inputCount);
+    logline(ar);
     if (!wAdded) {
         long wst = (long)(NSInteger)OBJC_MSG0(writer, "status");
         id werr = OBJC_MSG0(writer, "error");
