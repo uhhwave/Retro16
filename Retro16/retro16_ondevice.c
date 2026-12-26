@@ -941,6 +941,8 @@ static void grade_movie_path(const char *path, CFDictionaryRef prefs, char *outP
     id writer = OBJC_MSG(objc_getClass("AVAssetWriter"), "assetWriterWithURL:fileType:error:",
                          dstURL, (id)(qtType ? qtType : (CFStringRef)ns_str("com.apple.quicktime-movie")), &err);
     if (!writer) { logline("movie writer failed"); CFRel(firstBuf); return; }
+    id srcMeta = OBJC_MSG0(asset, "metadata");
+    if (srcMeta) OBJC_MSG(writer, "setMetadata:", srcMeta);
     logline("movie stage 4c video input");
     CFStringRef kMediaVide = libAVF ? *(CFStringRef *)dlsym(libAVF, "AVMediaTypeVideo") : NULL;
     CFStringRef kFileQT = libAVF ? *(CFStringRef *)dlsym(libAVF, "AVFileTypeQuickTimeMovie") : NULL;
