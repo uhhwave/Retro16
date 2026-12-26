@@ -7,6 +7,7 @@ typedef CFTypeRef CFStringRef;
 typedef CFTypeRef CFDataRef;
 typedef CFTypeRef CFMutableDataRef;
 typedef CFTypeRef CFDictionaryRef;
+typedef CFTypeRef CFMutableDictionaryRef;
 typedef CFTypeRef CFNumberRef;
 typedef CFTypeRef CFPropertyListRef;
 typedef CFTypeRef CGImageSourceRef;
@@ -120,6 +121,8 @@ static const UInt8 *(*CFDataGetBytesPtr)(CFDataRef);
 static unsigned long (*CFDataGetLength)(CFDataRef);
 static void (*CFDataAppendBytes)(CFMutableDataRef, const UInt8 *, unsigned long);
 static CFDictionaryRef (*CFDictCreate)(void *, const void **, const void **, unsigned long, void *);
+static CFMutableDictionaryRef (*CFDictCreateMutableCopy)(void *, unsigned long, CFDictionaryRef);
+static void (*CFDictSetValue)(CFMutableDictionaryRef, const void *, const void *);
 static CFTypeRef (*CFDictGetValue)(CFDictionaryRef, CFStringRef);
 static CFDataRef (*CFDataCreate)(void *, const UInt8 *, unsigned long);
 static CFStringRef kCurUser, kAnyHost;
@@ -216,6 +219,8 @@ static int load_syms(void) {
     CFDataGetLength = dlsym(libCF, "CFDataGetLength");
     CFDataAppendBytes = dlsym(libCF, "CFDataAppendBytes");
     CFDictCreate = dlsym(libCF, "CFDictionaryCreate");
+    CFDictCreateMutableCopy = dlsym(libCF, "CFDictionaryCreateMutableCopy");
+    CFDictSetValue = dlsym(libCF, "CFDictionarySetValue");
     CFDictGetValue = dlsym(libCF, "CFDictionaryGetValue");
     CFDataCreate = dlsym(libCF, "CFDataCreate");
     kCurUser = *(CFStringRef *)dlsym(libCF, "kCFPreferencesCurrentUser");
@@ -544,6 +549,44 @@ static void grade_rgba(UInt8 *px, unsigned long width, unsigned long height,
     free(src);
 }
 
+static void set_str(CFMutableDictionaryRef d, const char *key, const char *val) {
+    if (!d || !CFDictSetValue) return;
+    CFStringRef k = cstr(key), v = cstr(val);
+    if (k && v) CFDictSetValue(d, k, v);
+    if (k) CFRel(k);
+    if (v) CFRel(v);
+}
+
+static CFDictionaryRef spoof_still_metadata(CFDictionaryRef props) {
+    if (!props || !CFDictCreateMutableCopy || !CFDictSetValue) return props;
+    CFMutableDictionaryRef out = CFDictCreateMutableCopy(0, 0, props);
+    if (!out) return props;
+    CFStringRef tiffKey = cstr("TIFF"), exifKey = cstr("Exif");
+    if (tiffKey) {
+        CFDictionaryRef tiff = (CFDictionaryRef)CFDictGetValue(out, tiffKey);
+        CFMutableDictionaryRef mt = tiff ? CFDictCreateMutableCopy(0, 0, tiff) : NULL;
+        if (mt) {
+            set_str(mt, "Model", "iPhone 8");
+            set_str(mt, "HostComputer", "iPhone 8");
+            CFDictSetValue(out, tiffKey, mt);
+            CFRel(mt);
+        }
+        CFRel(tiffKey);
+    }
+    if (exifKey) {
+        CFDictionaryRef exif = (CFDictionaryRef)CFDictGetValue(out, exifKey);
+        CFMutableDictionaryRef me = exif ? CFDictCreateMutableCopy(0, 0, exif) : NULL;
+        if (me) {
+            set_str(me, "LensMake", "Apple");
+            set_str(me, "LensModel", "iPhone 8 back camera 4.15mm f/1.8");
+            CFDictSetValue(out, exifKey, me);
+            CFRel(me);
+        }
+        CFRel(exifKey);
+    }
+    return out;
+}
+
 static CFDataRef grade_jpeg_data(CFDataRef input, CFDictionaryRef prefs) {
     if (!input || CFDataGetLength(input) < 64) return NULL;
     CGImageSourceRef src = CGSrcCreateData(input, NULL);
@@ -587,9 +630,12 @@ static CFDataRef grade_jpeg_data(CFDataRef input, CFDictionaryRef prefs) {
     CFMutableDataRef out = CFDataCreateMutable(0, 0);
     CFStringRef type = uti ? uti : cstr("public.jpeg");
     CGImageDestinationRef dest = CGDestCreateData(out, type, 1, NULL);
-    int ok = dest && CGDestAddImage(dest, graded, props) && CGDestFinalize(dest);
+    CFDictionaryRef finalProps = (pref_bool(prefs, "SpoofiPhone8", 1))
+        ? spoof_still_metadata(props) : props;
+    int ok = dest && CGDestAddImage(dest, graded, finalProps) && CGDestFinalize(dest);
     if (dest) CGRelease(dest);
     if (!uti && type) CFRel(type);
+    if (finalProps != props && finalProps) CFRel(finalProps);
     if (props) CFRel(props);
     CGImageRelease(graded);
     if (!ok) { CFRel(out); return NULL; }
@@ -846,6 +892,27 @@ static id ns_dict(const char *const *keys, id const *vals, unsigned int count) {
     return OBJC_MSG(objc_getClass("NSDictionary"), "dictionaryWithObjects:forKeys:", b, a);
 }
 
+static id spoof_video_metadata(id srcMeta) {
+    if (!srcMeta || !objc_msgSendFn) return srcMeta;
+    id arr = OBJC_MSG0(srcMeta, "mutableCopy");
+    if (!arr) return srcMeta;
+    long cnt = (long)(NSInteger)OBJC_MSG0(arr, "count");
+    for (long i = 0; i < cnt; i++) {
+        id item = OBJC_MSG(arr, "objectAtIndex:", (unsigned long)i);
+        id key = item ? OBJC_MSG0(item, "key") : NULL;
+        const char *ks = key ? ((const char *(*)(id, SEL))objc_msgSendFn)(key, sel_registerName("UTF8String")) : NULL;
+        if (ks && strcmp(ks, "com.apple.quicktime.model") == 0) {
+            id mitem = OBJC_MSG0(item, "mutableCopy");
+            if (mitem) {
+                OBJC_MSG(mitem, "setValue:", (id)cstr("iPhone 8"));
+                OBJC_MSG(arr, "replaceObjectAtIndex:withObject:", (unsigned long)i, mitem);
+                CFRel(mitem);
+            }
+        }
+    }
+    return arr;
+}
+
 static void grade_movie_path(const char *path, CFDictionaryRef prefs, char *outPath, unsigned long outLen) {
     out_movie_path(outPath, outLen);
     remove(outPath);
@@ -942,7 +1009,9 @@ static void grade_movie_path(const char *path, CFDictionaryRef prefs, char *outP
                          dstURL, (id)(qtType ? qtType : (CFStringRef)ns_str("com.apple.quicktime-movie")), &err);
     if (!writer) { logline("movie writer failed"); CFRel(firstBuf); return; }
     id srcMeta = OBJC_MSG0(asset, "metadata");
-    if (srcMeta) OBJC_MSG(writer, "setMetadata:", srcMeta);
+    id finalMeta = (pref_bool(prefs, "SpoofiPhone8", 1)) ? spoof_video_metadata(srcMeta) : srcMeta;
+    if (finalMeta) OBJC_MSG(writer, "setMetadata:", finalMeta);
+    if (finalMeta != srcMeta && finalMeta) CFRel(finalMeta);
     logline("movie stage 4c video input");
     CFStringRef kMediaVide = libAVF ? *(CFStringRef *)dlsym(libAVF, "AVMediaTypeVideo") : NULL;
     CFStringRef kFileQT = libAVF ? *(CFStringRef *)dlsym(libAVF, "AVFileTypeQuickTimeMovie") : NULL;

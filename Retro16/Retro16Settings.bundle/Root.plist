@@ -63,6 +63,18 @@
 			<false/>
 		</dict>
 		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>label</key>
+			<string>Report iPhone 8 in Metadata</string>
+			<key>defaults</key>
+			<string>com.wave.retro16</string>
+			<key>key</key>
+			<string>SpoofiPhone8</string>
+			<key>default</key>
+			<true/>
+		</dict>
+		<dict>
 			<key>label</key>
 			<string>LOOK</string>
 			<key>cell</key>
