@@ -12,6 +12,8 @@
 		<string>Retro16SettingsController</string>
 		<key>label</key>
 		<string>Retro16</string>
+		<key>icon</key>
+		<string>icon.png</string>
 		<key>isController</key>
 		<true/>
 	</dict>
