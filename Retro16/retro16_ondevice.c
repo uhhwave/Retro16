@@ -820,6 +820,7 @@ static void grade_movie_path(const char *path, CFDictionaryRef prefs, char *outP
         CFRel(firstBuf);
         return;
     }
+    OBJC_MSG(wIn, "setExpectsMediaDataInRealTime:", (long long)1);
     logline("movie stage 4d audio input");
     void *firstAudioBuf = NULL;
     id aWIn = NULL;
@@ -833,8 +834,10 @@ static void grade_movie_path(const char *path, CFDictionaryRef prefs, char *outP
                        "assetWriterInputWithMediaType:outputSettings:sourceFormatHint:",
                        (id)(kMediaAudio ? kMediaAudio : (CFStringRef)ns_str("soun")), NULL, aFmt)
             : NULL;
-        if (aWIn) OBJC_MSG(writer, "addInput:", aWIn);
-        else { logline("movie audio input unavailable"); firstAudioBuf = NULL; }
+        if (aWIn) {
+            OBJC_MSG(aWIn, "setExpectsMediaDataInRealTime:", (long long)1);
+            OBJC_MSG(writer, "addInput:", aWIn);
+        } else { logline("movie audio input unavailable"); firstAudioBuf = NULL; }
     }
 
     logline("movie stage 5 frames");
@@ -858,8 +861,6 @@ static void grade_movie_path(const char *path, CFDictionaryRef prefs, char *outP
     SEL selReady = sel_registerName("isReadyForMoreMediaData");
     Method mReady = class_getInstanceMethodFn(objc_getClass("AVAssetWriterInput"), selReady);
     BOOL (*isReady)(id, SEL) = mReady ? (BOOL (*)(id, SEL))method_getImplementationFn(mReady) : NULL;
-    OBJC_MSG(wIn, "setExpectsMediaDataInRealTime:", (long long)1);
-
     unsigned long frames = 0;
     void *sbuf = firstBuf;
     while (1) {
@@ -880,7 +881,6 @@ static void grade_movie_path(const char *path, CFDictionaryRef prefs, char *outP
         SEL selAReady = sel_registerName("isReadyForMoreMediaData");
         Method mAReady = class_getInstanceMethodFn(objc_getClass("AVAssetWriterInput"), selAReady);
         BOOL (*aReady)(id, SEL) = mAReady ? (BOOL (*)(id, SEL))method_getImplementationFn(mAReady) : NULL;
-        OBJC_MSG(aWIn, "setExpectsMediaDataInRealTime:", (long long)1);
         void *asbuf = firstAudioBuf;
         while (1) {
             if (!asbuf) break;
