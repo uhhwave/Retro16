@@ -829,7 +829,9 @@ static void grade_movie_path(const char *path, CFDictionaryRef prefs) {
         CFRel(firstBuf);
         return;
     }
-    /* Session start time is inferred from the first appended sample buffer. */
+    /* CMTime is 24 bytes; arm64 passes it by pointer in x2. kCMTimeZero = {0,1,0,0}. */
+    struct { long long value; int timescale; unsigned int flags; long long epoch; } zeroTime = {0, 1, 0, 0};
+    OBJC_MSG(writer, "startSessionAtSourceTime:", (id)&zeroTime);
 
     unsigned long frames = 0;
     void *sbuf = firstBuf;
