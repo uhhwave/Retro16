@@ -633,6 +633,11 @@ static CFDataRef grade_jpeg_data(CFDataRef input, CFDictionaryRef prefs) {
     CFDictionaryRef finalProps = (pref_bool(prefs, "SpoofiPhone8", 1))
         ? spoof_still_metadata(props) : props;
     int ok = dest && CGDestAddImage(dest, graded, finalProps) && CGDestFinalize(dest);
+    if (!ok && finalProps != props && dest && props) {
+        CGRelease(dest);
+        dest = CGDestCreateData(out, type, 1, NULL);
+        ok = dest && CGDestAddImage(dest, graded, props) && CGDestFinalize(dest);
+    }
     if (dest) CGRelease(dest);
     if (!uti && type) CFRel(type);
     if (finalProps != props && finalProps) CFRel(finalProps);

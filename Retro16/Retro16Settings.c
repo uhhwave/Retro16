@@ -28,21 +28,29 @@ static void slog(const char *s) {
     if (f) { fwrite("[Retro16Settings] ", 1, 18, f); fwrite(s, 1, n, f); fwrite("\n", 1, 1, f); fclose(f); }
 }
 
-static id (*objc_msgSend3)(id, SEL, id, id) = 0;
+static id (*objc_msgSend4)(id, SEL, id, id, id) = 0;
+extern void *(*CFBundleGetBundleWithIdentifier)(void *);
 
 static id retro_specifiers(id self, SEL cmd) {
     slog("specifiers called");
-    if (!objc_msgSend3) {
+    if (!objc_msgSend4) {
         void *libObjC = dlopen("/usr/lib/libobjc.A.dylib", 2);
-        objc_msgSend3 = libObjC ? (id (*)(id, SEL, id, id))dlsym(libObjC, "objc_msgSend") : 0;
+        objc_msgSend4 = libObjC ? (id (*)(id, SEL, id, id, id))dlsym(libObjC, "objc_msgSend") : 0;
+        void *libCF = dlopen("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation", 2);
+        CFBundleGetBundleWithIdentifier = libCF
+            ? (void *(*)(void *))dlsym(libCF, "CFBundleGetBundleWithIdentifier") : 0;
     }
-    if (!objc_msgSend3) { slog("objc_msgSend missing"); return 0; }
+    if (!objc_msgSend4) { slog("objc_msgSend missing"); return 0; }
     void *rootName = CFStringCreateWithCString(0, "Root", 0x08000100);
-    if (!rootName) { slog("rootName NULL"); return 0; }
+    void *bid = CFStringCreateWithCString(0, "com.wave.retro16.settings", 0x08000100);
+    if (!rootName || !bid) { slog("strings NULL"); return 0; }
     CFAutorelease(rootName);
-    id r = objc_msgSend3(self, sel_registerName("loadSpecifiersFromPlistName:target:"),
-                         (id)rootName, self);
-    slog(r ? "loadSpecifiers returned non-NULL" : "loadSpecifiers returned NULL");
+    CFAutorelease(bid);
+    void *bundle = CFBundleGetBundleWithIdentifier ? CFBundleGetBundleWithIdentifier(bid) : 0;
+    if (!bundle) { slog("bundle NULL"); return 0; }
+    id r = objc_msgSend4(self, sel_registerName("loadSpecifiersFromPlistName:target:bundle:"),
+                         (id)rootName, self, (id)bundle);
+    slog(r ? "loadSpecifiers(bundle) returned non-NULL" : "loadSpecifiers(bundle) returned NULL");
     return r;
 }
 
