@@ -87,6 +87,7 @@ static unsigned long (*CFBoolTypeID)(void);
 static int (*CFBoolGetValue)(CFTypeRef);
 static unsigned long (*CFDictTypeID)(void);
 static int (*CFEq)(CFTypeRef, CFTypeRef);
+static CFTypeRef (*CFRet)(CFTypeRef);
 static void (*CFRel)(CFTypeRef);
 static CFPropertyListRef (*CFPLCreateData)(void *, CFDataRef, unsigned int, unsigned int *, void **);
 static CFMutableDataRef (*CFDataCreateMutable)(void *, unsigned long);
@@ -101,6 +102,8 @@ static CFStringRef kCurUser, kAnyHost;
 /* ImageIO / CoreGraphics */
 static CGImageSourceRef (*CGSrcCreateData)(CFDataRef, CFDictionaryRef);
 static CGImageRef (*CGSrcCreateImage)(CGImageSourceRef, unsigned long, CFDictionaryRef);
+static CFStringRef (*CGSrcGetType)(CGImageSourceRef);
+static CFDictionaryRef (*CGSrcCopyProps)(CGImageSourceRef, unsigned long, CFDictionaryRef);
 static unsigned long (*CGImageGetWidth)(CGImageRef);
 static unsigned long (*CGImageGetHeight)(CGImageRef);
 static CGColorSpaceRef (*CGColorSpaceDeviceRGB)(void);
@@ -154,6 +157,7 @@ static int load_syms(void) {
     CFBoolGetValue = dlsym(libCF, "CFBooleanGetValue");
     CFDictTypeID = dlsym(libCF, "CFDictionaryGetTypeID");
     CFEq = dlsym(libCF, "CFEqual");
+    CFRet = dlsym(libCF, "CFRetain");
     CFRel = dlsym(libCF, "CFRelease");
     CFPLCreateData = dlsym(libCF, "CFPropertyListCreateWithData");
     CFDataCreateMutable = dlsym(libCF, "CFDataCreateMutable");
@@ -168,6 +172,8 @@ static int load_syms(void) {
 
     CGSrcCreateData = dlsym(libIO, "CGImageSourceCreateWithData");
     CGSrcCreateImage = dlsym(libIO, "CGImageSourceCreateImageAtIndex");
+    CGSrcGetType = dlsym(libIO, "CGImageSourceGetType");
+    CGSrcCopyProps = dlsym(libIO, "CGImageSourceCopyPropertiesAtIndex");
     CGImageGetWidth = dlsym(libCG, "CGImageGetWidth");
     CGImageGetHeight = dlsym(libCG, "CGImageGetHeight");
     CGColorSpaceDeviceRGB = dlsym(libCG, "CGColorSpaceCreateDeviceRGB");
@@ -183,7 +189,8 @@ static int load_syms(void) {
     CGDestAddImage = dlsym(libIO, "CGImageDestinationAddImage");
     CGDestFinalize = dlsym(libIO, "CGImageDestinationFinalize");
     return CFStr && CFCopyAppVal && CFSetVal && CFAppSync && CFNumCreate && CFDataCreateMutable &&
-           CFDictGetValue && CFDataCreate && CGSrcCreateData && CGDestCreateData &&
+           CFDictGetValue && CFDataCreate && CFRet && CFBoolGetValue &&
+           CGSrcCreateData && CGDestCreateData &&
            CGContextDrawImage && kCurUser && kAnyHost &&
            objc_getClassFn && sel_registerNameFn && class_getInstanceMethodFn &&
            method_getImplementationFn && method_setImplementationFn;
@@ -195,32 +202,49 @@ static CFStringRef cstr(const char *s) {
     return CFStr ? CFStr(0, s, kCFStringEncodingUTF8) : NULL;
 }
 
+static CFTypeRef lookup_pref(CFDictionaryRef dict, CFStringRef k) {
+    if (dict) {
+        CFTypeRef v = CFDictGetValue(dict, k);
+        if (v && CFRet) return CFRet(v);
+    }
+    /* Sandboxed Camera cannot fopen /var/mobile/Library/Preferences; cfprefsd can. */
+    CFStringRef dom = cstr("com.wave.retro16");
+    CFTypeRef v = (dom && CFCopyAppVal) ? CFCopyAppVal(k, dom) : NULL;
+    if (dom) CFRel(dom);
+    return v;
+}
+
 static int pref_bool(CFDictionaryRef dict, const char *key, int fallback) {
-    if (!dict) return fallback;
     CFStringRef k = cstr(key);
     if (!k || !CFDictGetValue) return fallback;
-    CFTypeRef v = CFDictGetValue(dict, k);
+    CFTypeRef v = lookup_pref(dict, k);
     CFRel(k);
     if (!v) return fallback;
+    int result = fallback;
     unsigned long t = CFGetTypeID(v);
     if (t == CFNumTypeID()) {
         int i = 0;
         CFNumGetInt((CFNumberRef)v, kCFNumberSInt32Type, &i);
-        return i;
+        result = i;
+    } else if (t == CFBoolTypeID() && CFBoolGetValue) {
+        result = CFBoolGetValue(v);
     }
-    if (t == CFBoolTypeID() && CFBoolGetValue) return CFBoolGetValue(v);
-    return fallback;
+    CFRel(v);
+    return result;
 }
 
 static double pref_double(CFDictionaryRef dict, const char *key, double fallback) {
-    if (!dict) return fallback;
     CFStringRef k = cstr(key);
     if (!k || !CFDictGetValue || !CFNumTypeID) return fallback;
-    CFTypeRef v = CFDictGetValue(dict, k);
+    CFTypeRef v = lookup_pref(dict, k);
     CFRel(k);
-    if (!v || CFGetTypeID(v) != CFNumTypeID()) return fallback;
+    if (!v || CFGetTypeID(v) != CFNumTypeID()) {
+        if (v) CFRel(v);
+        return fallback;
+    }
     double d = 0;
     CFNumGetDouble((CFNumberRef)v, kCFNumberDoubleType, &d);
+    CFRel(v);
     return d;
 }
 
@@ -447,16 +471,27 @@ static CFDataRef grade_jpeg_data(CFDataRef input, CFDictionaryRef prefs) {
     if (!input || CFDataGetLength(input) < 64) return NULL;
     CGImageSourceRef src = CGSrcCreateData(input, NULL);
     if (!src) return NULL;
+    CFStringRef uti = CGSrcGetType ? CGSrcGetType(src) : NULL;
+    CFDictionaryRef props = CGSrcCopyProps ? CGSrcCopyProps(src, 0, NULL) : NULL;
     CGImageRef img = CGSrcCreateImage(src, 0, NULL);
     CGRelease(src);
-    if (!img) return NULL;
+    if (!img) {
+        if (uti) CFRel(uti);
+        if (props) CFRel(props);
+        return NULL;
+    }
 
     unsigned long w = CGImageGetWidth(img), h = CGImageGetHeight(img);
     CGColorSpaceRef cs = CGColorSpaceDeviceRGB();
     unsigned int bmi = kCGBitmapByteOrder32Little | kCGImageAlphaNoneSkipFirst;
     CGContextRef ctx = CGBitmapCtxCreate(NULL, w, h, 8, w * 4, cs, bmi);
     CGColorSpaceRelease(cs);
-    if (!ctx) { CGImageRelease(img); return NULL; }
+    if (!ctx) {
+        CGImageRelease(img);
+        if (uti) CFRel(uti);
+        if (props) CFRel(props);
+        return NULL;
+    }
     CGRect rect = {{0, 0}, {(double)w, (double)h}};
     CGContextDrawImage(ctx, rect, img);
     CGImageRelease(img);
@@ -473,18 +508,12 @@ static CFDataRef grade_jpeg_data(CFDataRef input, CFDictionaryRef prefs) {
     if (!graded) return NULL;
 
     CFMutableDataRef out = CFDataCreateMutable(0, 0);
-    CFStringRef jpegType = cstr("public.jpeg");
-    double q = pref_double(prefs, "JPEGQuality", 88.0) / 100.0;
-    if (q < 0.5) q = 0.5; else if (q > 1.0) q = 1.0;
-    CFNumberRef qNum = CFNumCreate(0, kCFNumberDoubleType, &q);
-    CFStringRef qKey = cstr("kCGImageDestinationLossyCompressionQuality");
-    const void *keys[1] = { qKey }, *vals[1] = { qNum };
-    CFDictionaryRef opts = CFDictCreate(0, keys, vals, 1, 0);
-    CGImageDestinationRef dest = CGDestCreateData(out, jpegType, 1, opts);
-    int ok = dest && CGDestAddImage(dest, graded, opts) && CGDestFinalize(dest);
+    CFStringRef type = uti ? uti : cstr("public.jpeg");
+    CGImageDestinationRef dest = CGDestCreateData(out, type, 1, NULL);
+    int ok = dest && CGDestAddImage(dest, graded, props) && CGDestFinalize(dest);
     if (dest) CGRelease(dest);
-    if (opts) CFRel(opts);
-    CFRel(qKey); CFRel(qNum); CFRel(jpegType);
+    if (!uti && type) CFRel(type);
+    if (props) CFRel(props);
     CGImageRelease(graded);
     if (!ok) { CFRel(out); return NULL; }
     return out;
