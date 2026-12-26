@@ -152,6 +152,7 @@ static int (*CMSampleBufferGetSampleTimingInfo)(void *, unsigned long, void *);
 static int (*CMSampleBufferCreateReadyWithImageBuffer)(void *, void *, void *, const void *, void **);
 static int (*CMVideoFormatDescriptionCreateForImageBuffer)(void *, void *, void **);
 static int (*CVPixelBufferCreate)(void *, unsigned long, unsigned long, unsigned int, void *, void **);
+static int (*CVPixelBufferPoolCreatePixelBuffer)(void *, void *, void **);
 static int (*CVPixelBufferLockBaseAddress)(void *, unsigned long);
 static int (*CVPixelBufferUnlockBaseAddress)(void *, unsigned long);
 static void *(*CVPixelBufferGetBaseAddress)(void *);
@@ -244,6 +245,7 @@ static int load_syms(void) {
         CMSampleBufferCreateReadyWithImageBuffer = dlsym(libCM, "CMSampleBufferCreateReadyWithImageBuffer");
         CMVideoFormatDescriptionCreateForImageBuffer = dlsym(libCM, "CMVideoFormatDescriptionCreateForImageBuffer");
         CVPixelBufferCreate = dlsym(libCV, "CVPixelBufferCreate");
+        CVPixelBufferPoolCreatePixelBuffer = dlsym(libCV, "CVPixelBufferPoolCreatePixelBuffer");
         CVPixelBufferLockBaseAddress = dlsym(libCV, "CVPixelBufferLockBaseAddress");
         CVPixelBufferUnlockBaseAddress = dlsym(libCV, "CVPixelBufferUnlockBaseAddress");
         CVPixelBufferGetBaseAddress = dlsym(libCV, "CVPixelBufferGetBaseAddress");
@@ -725,6 +727,87 @@ static void *grade_sample_buffer(void *sbuf, CFDictionaryRef prefs, unsigned lon
     return outSbuf;
 }
 
+/* Copy+grade srcPB into a pool pixel buffer from AVAssetWriterInputPixelBufferAdaptor.
+   Returns NULL on failure; caller releases the returned pixel buffer. */
+static void *grade_pb_into_pool(void *srcPB, void *pool, CFDictionaryRef prefs, unsigned long *frameCount) {
+    if (!srcPB || !pool || !CVPixelBufferPoolCreatePixelBuffer ||
+        !CVPixelBufferLockBaseAddress || !CVPixelBufferGetBaseAddressOfPlane) return NULL;
+    unsigned int fmt = CVPixelBufferGetPixelFormatType ? CVPixelBufferGetPixelFormatType(srcPB) : 0;
+    if (fmt != FMT_420V && fmt != FMT_420F) return NULL;
+    double strength = pref_double(prefs, "LookStrength", 75.0) / 100.0;
+    double warmth = pref_double(prefs, "Warmth", 60.0) / 100.0;
+    double grain = pref_double(prefs, "Grain", 45.0) / 100.0;
+    if (strength <= 0.001) return NULL;
+    if (strength > 1.5) strength = 1.5;
+    if (warmth > 1.5) warmth = 1.5;
+    if (grain > 1.5) grain = 1.5;
+    unsigned long w = CVPixelBufferGetWidth(srcPB), h = CVPixelBufferGetHeight(srcPB);
+    if (!w || !h) return NULL;
+    void *dstPB = NULL;
+    int cr = CVPixelBufferPoolCreatePixelBuffer(NULL, pool, &dstPB);
+    if (cr != 0 || !dstPB) {
+        static int loggedPool = 0;
+        if (!loggedPool) { loggedPool = 1; char m[100]; snprintf(m, sizeof(m), "movie pool ret=%d", cr); logline(m); }
+        return NULL;
+    }
+    if (CVPixelBufferLockBaseAddress(srcPB, 1) != 0 || CVPixelBufferLockBaseAddress(dstPB, 0) != 0) {
+        CVPixelBufferUnlockBaseAddress(srcPB, 1);
+        CVPixelBufferUnlockBaseAddress(dstPB, 0);
+        CFRel(dstPB);
+        return NULL;
+    }
+    int videoRange = (fmt == FMT_420V);
+    double lo = videoRange ? 16.0 : 0.0, hi = videoRange ? 235.0 : 255.0;
+    UInt8 yLut[256], cbLut[256], crLut[256];
+    for (int i = 0; i < 256; i++) {
+        double x = (double)(i - lo) / (hi - lo);
+        if (x < 0) x = 0; else if (x > 1) x = 1;
+        yLut[i] = clamp255(lo + tone(x, strength) * (hi - lo));
+    }
+    double sat = 1.0 + 0.035 * strength;
+    double cbGain = sat * (1.0 - 0.040 * strength * warmth);
+    double crGain = sat * (1.0 + 0.030 * strength * warmth);
+    for (int i = 0; i < 256; i++) {
+        cbLut[i] = clamp255(128.0 + (i - 128.0) * cbGain);
+        crLut[i] = clamp255(128.0 + (i - 128.0) * crGain);
+    }
+    double noiseAmp = 0.040 * grain * strength * (hi - lo);
+    unsigned int seed = 0x2016cafeu + (unsigned int)((*frameCount) * 2654435761u);
+
+    UInt8 *sY = (UInt8 *)CVPixelBufferGetBaseAddressOfPlane(srcPB, 0);
+    UInt8 *dY = (UInt8 *)CVPixelBufferGetBaseAddressOfPlane(dstPB, 0);
+    unsigned long sYs = CVPixelBufferGetBytesPerRowOfPlane(srcPB, 0);
+    unsigned long dYs = CVPixelBufferGetBytesPerRowOfPlane(dstPB, 0);
+    if (sY && dY) {
+        for (unsigned long y = 0; y < h; y++) {
+            UInt8 *sr = sY + y * sYs, *dr = dY + y * dYs;
+            for (unsigned long x = 0; x < w; x++) {
+                seed = seed * 1664525u + 1013904223u;
+                double n = ((double)(seed >> 16) / 65535.0 - 0.5) * noiseAmp;
+                int v = (int)yLut[sr[x]] + (int)(n + (n >= 0 ? 0.5 : -0.5));
+                dr[x] = (UInt8)(v < 0 ? 0 : (v > 255 ? 255 : v));
+            }
+        }
+    }
+    unsigned long cHeight = h / 2, cWidth = w / 2;
+    for (unsigned long p = 1; p <= 2; p++) {
+        UInt8 *sp = (UInt8 *)CVPixelBufferGetBaseAddressOfPlane(srcPB, p);
+        UInt8 *dp = (UInt8 *)CVPixelBufferGetBaseAddressOfPlane(dstPB, p);
+        if (!sp || !dp) continue;
+        unsigned long ss = CVPixelBufferGetBytesPerRowOfPlane(srcPB, p);
+        unsigned long ds = CVPixelBufferGetBytesPerRowOfPlane(dstPB, p);
+        UInt8 *lut = (p == 1) ? cbLut : crLut;
+        for (unsigned long y = 0; y < cHeight; y++) {
+            UInt8 *sr = sp + y * ss, *dr = dp + y * ds;
+            for (unsigned long x = 0; x < cWidth; x++) dr[x] = lut[sr[x]];
+        }
+    }
+    CVPixelBufferUnlockBaseAddress(srcPB, 1);
+    CVPixelBufferUnlockBaseAddress(dstPB, 0);
+    (*frameCount)++;
+    return dstPB;
+}
+
 /* ---- Finished movie grading (AVAssetReader -> grade -> AVAssetWriter) ---- */
 
 static const char *out_movie_path(char *buf, unsigned long len) {
@@ -890,6 +973,13 @@ static void grade_movie_path(const char *path, CFDictionaryRef prefs, char *outP
         return;
     }
     OBJC_MSG(wIn, "setExpectsMediaDataInRealTime:", (long long)1);
+    id adaptor = OBJC_MSG(objc_getClass("AVAssetWriterInputPixelBufferAdaptor"),
+                          "assetWriterInputPixelBufferAdaptorWithAssetWriterInput:sourcePixelBufferAttributes:",
+                          wIn, NULL);
+    void *pool = adaptor ? OBJC_MSG0(adaptor, "pixelBufferPool") : NULL;
+    char apm[100];
+    snprintf(apm, sizeof(apm), "movie adaptor=%d pool=%d", adaptor ? 1 : 0, pool ? 1 : 0);
+    logline(apm);
     logline("movie stage 4d audio input");
     void *firstAudioBuf = NULL;
     id aWIn = NULL;
@@ -938,16 +1028,26 @@ static void grade_movie_path(const char *path, CFDictionaryRef prefs, char *outP
             int spins = 0;
             while (!isReady(wIn, selReady) && spins++ < 2000) usleep(500);
         }
-        void *appendBuf = grade_sample_buffer(sbuf, prefs, &frames);
-        if (frames <= 1) {
-            long ar = (long)(NSInteger)OBJC_MSG(wIn, "appendSampleBuffer:", appendBuf);
-            char am[100];
-            snprintf(am, sizeof(am), "movie first append=%ld", ar);
-            logline(am);
-        } else {
-            OBJC_MSG(wIn, "appendSampleBuffer:", appendBuf);
+        if (pool) {
+            void *srcPB = CMSampleBufferGetImageBuffer ? CMSampleBufferGetImageBuffer(sbuf) : NULL;
+            unsigned char timing[72];
+            if (srcPB && CMSampleBufferGetSampleTimingInfo &&
+                CMSampleBufferGetSampleTimingInfo(sbuf, 0, timing) == 0) {
+                struct { long long value; int timescale; unsigned int flags; long long epoch; } pts;
+                __builtin_memcpy(&pts, timing + 24, 24);
+                void *dstPB = grade_pb_into_pool(srcPB, pool, prefs, &frames);
+                if (dstPB) {
+                    long ar = (long)(NSInteger)OBJC_MSG(adaptor, "appendPixelBuffer:withPresentationTime:",
+                                                        dstPB, (id)&pts);
+                    if (frames <= 1) {
+                        char am[100];
+                        snprintf(am, sizeof(am), "movie first adaptor append=%ld", ar);
+                        logline(am);
+                    }
+                    CFRel(dstPB);
+                }
+            }
         }
-        if (appendBuf != sbuf) CFRel(appendBuf);
         CFRel(sbuf);
         sbuf = (void *)OBJC_MSG0(rOut, "copyNextSampleBuffer");
     }
