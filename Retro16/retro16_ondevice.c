@@ -237,8 +237,6 @@ static int load_syms(void) {
         CVPixelBufferGetBytesPerRow = dlsym(libCV, "CVPixelBufferGetBytesPerRow");
         CVPixelBufferGetPixelFormatType = dlsym(libCV, "CVPixelBufferGetPixelFormatType");
     }
-    void (*setExc)(void (*)(id)) = (void (*)(void (*)(id)))dlsym((void *)0, "NSSetUncaughtExceptionHandler");
-    if (setExc) { setExc(retro_uncaught_exception); logline("exception handler set"); }
     return CFStr && CFCopyAppVal && CFSetVal && CFAppSync && CFNumCreate && CFDataCreateMutable &&
            CFDictGetValue && CFDataCreate && CFRet && CFBoolGetValue &&
            CGSrcCreateData && CGDestCreateData &&
@@ -685,11 +683,13 @@ static id ns_dict(const char *const *keys, id const *vals, unsigned int count) {
 
 static void grade_movie_path(const char *path, CFDictionaryRef prefs) {
     if (!path || !objc_msgSendFn) return;
+    logline("movie stage 1 urls");
     Class clsURL = objc_getClass("NSURL");
     id srcURL = OBJC_MSG(clsURL, "fileURLWithPath:", ns_str(path));
     id dstURL = OBJC_MSG(clsURL, "fileURLWithPath:", ns_str(OUT_MOVIE));
-    if (!srcURL || !dstURL) return;
+    if (!srcURL || !dstURL) { logline("movie urls failed"); return; }
 
+    logline("movie stage 2 asset");
     id asset = OBJC_MSG(objc_getClass("AVURLAsset"), "assetWithURL:", srcURL);
     if (!asset) return;
     id vTracks = OBJC_MSG(asset, "tracksWithMediaType:", ns_str("vide"));
@@ -698,6 +698,7 @@ static void grade_movie_path(const char *path, CFDictionaryRef prefs) {
     id vTrack = OBJC_MSG(vTracks, "objectAtIndex:", 0UL);
 
     id err = NULL;
+    logline("movie stage 3 reader");
     id reader = OBJC_MSG(objc_getClass("AVAssetReader"), "assetReaderWithAsset:error:", asset, &err);
     if (!reader) { logline("movie reader failed"); return; }
 
@@ -716,6 +717,7 @@ static void grade_movie_path(const char *path, CFDictionaryRef prefs) {
         if (aROut) OBJC_MSG(reader, "addOutput:", aROut);
     }
 
+    logline("movie stage 4 writer");
     id fmtHint = OBJC_MSG0(vTrack, "formatDescription");
     const char *wKeys[] = { "AVVideoCodecKey" };
     id wVals[] = { ns_str("avc1") };
@@ -738,6 +740,7 @@ static void grade_movie_path(const char *path, CFDictionaryRef prefs) {
         if (aWIn) OBJC_MSG(writer, "addInput:", aWIn);
     }
 
+    logline("movie stage 5 frames");
     if (!OBJC_MSG(reader, "startReading") || !OBJC_MSG(writer, "startWriting")) {
         logline("movie start failed");
         return;
@@ -755,6 +758,7 @@ static void grade_movie_path(const char *path, CFDictionaryRef prefs) {
         CFRel(sbuf);
     }
 
+    logline("movie stage 6 audio/finish");
     if (aROut && aWIn) {
         while (1) {
             void *sbuf = (void *)OBJC_MSG(aROut, "copyNextSampleBuffer");
@@ -951,6 +955,9 @@ __attribute__((constructor)) static void retro16_init(void) {
     if (!load_syms()) { logline("symbol load FAILED"); return; }
     const char *proc = getprogname();
     logline(proc ? proc : "unknown");
+    void (*setExc)(void (*)(id)) = (void (*)(void (*)(id)))dlsym((void *)0, "NSSetUncaughtExceptionHandler");
+    if (setExc) { setExc(retro_uncaught_exception); logline("exception handler set"); }
+    else logline("no exception handler");
 
     if (proc && strcmp(proc, "applecamerad") == 0) {
         /* applecamerad is unsandboxed: mirror Settings prefs to JB path for sandboxed Camera. */
