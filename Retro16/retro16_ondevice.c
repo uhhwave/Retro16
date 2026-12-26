@@ -21,6 +21,7 @@ typedef struct __sFILE FILE;
 typedef long NSInteger;
 typedef int BOOL;
 #define NULL ((void *)0)
+static void retro_uncaught_exception(id ex);
 
 #define SEEK_SET 0
 #define SEEK_END 2
@@ -236,6 +237,8 @@ static int load_syms(void) {
         CVPixelBufferGetBytesPerRow = dlsym(libCV, "CVPixelBufferGetBytesPerRow");
         CVPixelBufferGetPixelFormatType = dlsym(libCV, "CVPixelBufferGetPixelFormatType");
     }
+    void (*setExc)(void (*)(id)) = (void (*)(void (*)(id)))dlsym((void *)0, "NSSetUncaughtExceptionHandler");
+    if (setExc) setExc(retro_uncaught_exception);
     return CFStr && CFCopyAppVal && CFSetVal && CFAppSync && CFNumCreate && CFDataCreateMutable &&
            CFDictGetValue && CFDataCreate && CFRet && CFBoolGetValue &&
            CGSrcCreateData && CGDestCreateData &&
@@ -655,6 +658,15 @@ static void grade_pixel_buffer(void *pb, CFDictionaryRef prefs, unsigned long *f
 
 #define OUT_MOVIE "/var/mobile/Media/DCIM/.retro16_out.mov"
 
+static void retro_uncaught_exception(id ex) {
+    if (!ex || !objc_msgSendFn) return;
+    id reason = OBJC_MSG0(ex, "reason");
+    const char *rs = reason ? ((const char *(*)(id, SEL))objc_msgSendFn)(reason, sel_registerName("UTF8String")) : NULL;
+    char msg[320];
+    snprintf(msg, sizeof(msg), "NSException: %s", rs ? rs : "(null)");
+    logline(msg);
+}
+
 static id ns_str(const char *s) {
     CFStringRef cf = cstr(s);
     if (!cf) return NULL;
@@ -689,12 +701,8 @@ static void grade_movie_path(const char *path, CFDictionaryRef prefs) {
     id reader = OBJC_MSG(objc_getClass("AVAssetReader"), "assetReaderWithAsset:error:", asset, &err);
     if (!reader) { logline("movie reader failed"); return; }
 
-    id pyFmt = OBJC_MSG(objc_getClass("NSNumber"), "numberWithInt:", 0x34323066); /* 420f */
-    const char *rKeys[] = { "kCVPixelBufferPixelFormatTypeKey" };
-    id rVals[] = { pyFmt };
-    id rSettings = ns_dict(rKeys, rVals, 1);
     id rOut = OBJC_MSG(objc_getClass("AVAssetReaderTrackOutput"),
-                       "assetReaderTrackOutputWithTrack:outputSettings:", vTrack, rSettings);
+                       "assetReaderTrackOutputWithTrack:outputSettings:", vTrack, NULL);
     if (!rOut || !OBJC_MSG(reader, "addOutput:", rOut)) { logline("movie reader output failed"); return; }
 
     /* Audio pass-through track, if present. */
