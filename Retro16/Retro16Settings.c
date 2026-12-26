@@ -48,7 +48,12 @@ static id retro_specifiers(id self, SEL cmd) {
     if (!bundle) { slog("bundle NULL"); return 0; }
     id r = objc_msgSend4(self, sel_registerName("loadSpecifiersFromPlistName:target:bundle:"),
                          (id)rootName, self, bundle);
-    slog(r ? "loadSpecifiers(bundle) returned non-NULL" : "loadSpecifiers(bundle) returned NULL");
+    if (!r) { slog("loadSpecifiers(bundle) returned NULL"); return 0; }
+    unsigned long (*countImp)(id, SEL) = (unsigned long (*)(id, SEL))objc_msgSend1;
+    unsigned long cnt = countImp(r, sel_registerName("count"));
+    char m[100];
+    snprintf(m, sizeof(m), "loadSpecifiers(bundle) count=%lu", cnt);
+    slog(m);
     return r;
 }
 
