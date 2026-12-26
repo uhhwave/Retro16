@@ -88,7 +88,7 @@ static const char *(*class_getNameFn)(Class);
 #define RTLD_NOW 2
 #define kCFStringEncodingUTF8 0x08000100
 #define kCFNumberSInt32Type 3
-#define kCFNumberDoubleType 12
+#define kCFNumberDoubleType 13
 #define kCGBitmapByteOrder32Little (1u << 20)
 #define kCGImageAlphaNoneSkipFirst 6
 #define kCGImageAlphaPremultipliedLast 1
