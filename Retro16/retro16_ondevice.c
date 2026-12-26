@@ -849,9 +849,8 @@ static void grade_movie_path(const char *path, CFDictionaryRef prefs, char *outP
         CFRel(firstBuf);
         return;
     }
-    /* CMTime is 24 bytes; arm64 passes it by pointer in x2. kCMTimeZero = {0,1,0,0}. */
-    struct { long long value; int timescale; unsigned int flags; long long epoch; } zeroTime = {0, 1, 0, 0};
-    OBJC_MSG(writer, "startSessionAtSourceTime:", (id)&zeroTime);
+    /* kCMTimeZero = {value=0, timescale=1, flags=0, epoch=0} in three arm64 x-registers. */
+    OBJC_MSG(writer, "startSessionAtSourceTime:", (long long)0, (long long)1, (long long)0);
 
     unsigned long frames = 0;
     void *sbuf = firstBuf;
