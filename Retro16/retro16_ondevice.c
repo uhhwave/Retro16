@@ -18,6 +18,8 @@ typedef unsigned long size_t;
 typedef unsigned char UInt8;
 typedef struct objc_object *id;
 typedef struct __sFILE FILE;
+typedef long NSInteger;
+typedef int BOOL;
 #define NULL ((void *)0)
 
 #define SEEK_SET 0
@@ -29,6 +31,7 @@ extern int fclose(FILE *);
 extern size_t fread(void *, size_t, size_t, FILE *);
 extern size_t fwrite(const void *, size_t, size_t, FILE *);
 extern int remove(const char *);
+extern int rename(const char *, const char *);
 extern void *malloc(size_t);
 extern void free(void *);
 
@@ -55,6 +58,11 @@ static SEL (*sel_registerNameFn)(const char *);
 static Method (*class_getInstanceMethodFn)(Class, SEL);
 static IMP (*method_getImplementationFn)(Method);
 static IMP (*method_setImplementationFn)(Method, IMP);
+static id (*objc_msgSendFn)(id, SEL, ...);
+static Class (*object_getClassFn)(id);
+static const char *(*class_getNameFn)(Class);
+#define OBJC_MSG(target, selName, ...) \
+    ((id (*)(id, SEL, ...))objc_msgSendFn)((id)(target), sel_registerName(selName), ##__VA_ARGS__)
 #define objc_getClass objc_getClassFn
 #define sel_registerName sel_registerNameFn
 #define class_getInstanceMethod class_getInstanceMethodFn
@@ -154,6 +162,9 @@ static int load_syms(void) {
     class_getInstanceMethodFn = dlsym(libObjC, "class_getInstanceMethod");
     method_getImplementationFn = dlsym(libObjC, "method_getImplementation");
     method_setImplementationFn = dlsym(libObjC, "method_setImplementation");
+    objc_msgSendFn = dlsym(libObjC, "objc_msgSend");
+    object_getClassFn = dlsym(libObjC, "object_getClass");
+    class_getNameFn = dlsym(libObjC, "class_getName");
 
     CFStr = dlsym(libCF, "CFStringCreateWithCString");
     CFCopyAppVal = dlsym(libCF, "CFPreferencesCopyAppValue");
@@ -216,7 +227,7 @@ static int load_syms(void) {
            CGSrcCreateData && CGDestCreateData &&
            CGContextDrawImage && kCurUser && kAnyHost &&
            objc_getClassFn && sel_registerNameFn && class_getInstanceMethodFn &&
-           method_getImplementationFn && method_setImplementationFn;
+           method_getImplementationFn && method_setImplementationFn && objc_msgSendFn;
 }
 
 /* ---- Preferences ---- */
@@ -626,6 +637,132 @@ static void grade_pixel_buffer(void *pb, CFDictionaryRef prefs, unsigned long *f
     (*frameCount)++;
 }
 
+/* ---- Finished movie grading (AVAssetReader -> grade -> AVAssetWriter) ---- */
+
+#define OUT_MOVIE "/var/mobile/Media/DCIM/.retro16_out.mov"
+
+static id ns_str(const char *s) {
+    return OBJC_MSG(objc_getClass("NSString"), "stringWithUTF8String:", s);
+}
+
+static id ns_dict(const char *const *keys, id const *vals, unsigned int count) {
+    id a = OBJC_MSG(objc_getClass("NSMutableArray"), "arrayWithCapacity:", (unsigned long)count);
+    id b = OBJC_MSG(objc_getClass("NSMutableArray"), "arrayWithCapacity:", (unsigned long)count);
+    for (unsigned int i = 0; i < count; i++) {
+        OBJC_MSG(a, "addObject:", ns_str(keys[i]));
+        OBJC_MSG(b, "addObject:", vals[i]);
+    }
+    return OBJC_MSG(objc_getClass("NSDictionary"), "dictionaryWithObjects:forKeys:", b, a);
+}
+
+static void grade_movie_path(const char *path, CFDictionaryRef prefs) {
+    if (!path || !objc_msgSendFn) return;
+    Class clsURL = objc_getClass("NSURL");
+    id srcURL = OBJC_MSG(clsURL, "fileURLWithPath:", ns_str(path));
+    id dstURL = OBJC_MSG(clsURL, "fileURLWithPath:", ns_str(OUT_MOVIE));
+    if (!srcURL || !dstURL) return;
+
+    id asset = OBJC_MSG(objc_getClass("AVURLAsset"), "assetWithURL:", srcURL);
+    if (!asset) return;
+    id vTracks = OBJC_MSG(asset, "tracksWithMediaType:", ns_str("vide"));
+    unsigned long vCount = (unsigned long)(NSInteger)OBJC_MSG(vTracks, "count");
+    if (!vCount) return;
+    id vTrack = OBJC_MSG(vTracks, "objectAtIndex:", 0UL);
+
+    id err = NULL;
+    id reader = OBJC_MSG(objc_getClass("AVAssetReader"), "assetReaderWithAsset:error:", asset, &err);
+    if (!reader) { logline("movie reader failed"); return; }
+
+    id pyFmt = OBJC_MSG(objc_getClass("NSNumber"), "numberWithInt:", 0x34323066); /* 420f */
+    const char *rKeys[] = { "kCVPixelBufferPixelFormatTypeKey" };
+    id rVals[] = { pyFmt };
+    id rSettings = ns_dict(rKeys, rVals, 1);
+    id rOut = OBJC_MSG(objc_getClass("AVAssetReaderTrackOutput"),
+                       "assetReaderTrackOutputWithTrack:outputSettings:", vTrack, rSettings);
+    if (!rOut || !OBJC_MSG(reader, "addOutput:", rOut)) { logline("movie reader output failed"); return; }
+
+    /* Audio pass-through track, if present. */
+    id aTracks = OBJC_MSG(asset, "tracksWithMediaType:", ns_str("soun"));
+    unsigned long aCount = (unsigned long)(NSInteger)OBJC_MSG(aTracks, "count");
+    id aTrack = aCount ? OBJC_MSG(aTracks, "objectAtIndex:", 0UL) : NULL;
+    id aROut = NULL;
+    if (aTrack) {
+        aROut = OBJC_MSG(objc_getClass("AVAssetReaderTrackOutput"),
+                         "assetReaderTrackOutputWithTrack:outputSettings:", aTrack, NULL);
+        if (aROut) OBJC_MSG(reader, "addOutput:", aROut);
+    }
+
+    CGSize natural = ((CGSize (*)(id, SEL))objc_msgSendFn)(vTrack, sel_registerName("naturalSize"));
+    long long width = (long long)(natural.width > 0 ? natural.width : 1920);
+    long long height = (long long)(natural.height > 0 ? natural.height : 1080);
+    id numW = OBJC_MSG(objc_getClass("NSNumber"), "numberWithLongLong:", width);
+    id numH = OBJC_MSG(objc_getClass("NSNumber"), "numberWithLongLong:", height);
+    id numBitrate = OBJC_MSG(objc_getClass("NSNumber"), "numberWithLongLong:", 12000000LL);
+    const char *bKeys[] = { "AVVideoAverageBitRateKey" };
+    id bVals[] = { numBitrate };
+    id bitrateOpts = ns_dict(bKeys, bVals, 1);
+    const char *wKeys[] = { "AVVideoCodecKey", "AVVideoWidthKey", "AVVideoHeightKey", "AVVideoCompressionPropertiesKey" };
+    id wVals[] = { ns_str("avc1"), numW, numH, bitrateOpts };
+    id wSettings = ns_dict(wKeys, wVals, 4);
+
+    id writer = OBJC_MSG(objc_getClass("AVAssetWriter"), "assetWriterWithURL:fileType:error:",
+                         dstURL, ns_str("com.apple.quicktime-movie"), &err);
+    if (!writer) { logline("movie writer failed"); return; }
+    id wIn = OBJC_MSG(objc_getClass("AVAssetWriterInput"), "assetWriterInputWithMediaType:outputSettings:",
+                      ns_str("vide"), wSettings);
+    if (!wIn || !OBJC_MSG(writer, "addInput:", wIn)) { logline("movie writer input failed"); return; }
+    id aWIn = NULL;
+    if (aROut) {
+        aWIn = OBJC_MSG(objc_getClass("AVAssetWriterInput"), "assetWriterInputWithMediaType:outputSettings:",
+                        ns_str("soun"), NULL);
+        if (aWIn) OBJC_MSG(writer, "addInput:", aWIn);
+    }
+
+    if (!OBJC_MSG(reader, "startReading") || !OBJC_MSG(writer, "startWriting")) {
+        logline("movie start failed");
+        return;
+    }
+    /* kCMTimeZero = {value=0, timescale=1, flags=0} passed in two 64-bit registers. */
+    OBJC_MSG(writer, "startSessionAtSourceTime:", (long long)0, (long long)0x0000000100000000LL);
+
+    unsigned long frames = 0;
+    while (1) {
+        void *sbuf = (void *)OBJC_MSG(rOut, "copyNextSampleBuffer");
+        if (!sbuf) break;
+        void *pb = CMSampleBufferGetImageBuffer ? CMSampleBufferGetImageBuffer(sbuf) : NULL;
+        if (pb) grade_pixel_buffer(pb, prefs, &frames);
+        OBJC_MSG(wIn, "appendSampleBuffer:", sbuf);
+        CFRel(sbuf);
+    }
+
+    if (aROut && aWIn) {
+        while (1) {
+            void *sbuf = (void *)OBJC_MSG(aROut, "copyNextSampleBuffer");
+            if (!sbuf) break;
+            OBJC_MSG(aWIn, "appendSampleBuffer:", sbuf);
+            CFRel(sbuf);
+        }
+        OBJC_MSG(aWIn, "markAsFinished");
+    }
+    OBJC_MSG(wIn, "markAsFinished");
+    BOOL (*finishWriting)(id, SEL) = (BOOL (*)(id, SEL))method_getImplementationFn(
+        class_getInstanceMethodFn(objc_getClass("AVAssetWriter"), sel_registerName("finishWriting")));
+    int ok = finishWriting ? finishWriting(writer, sel_registerName("finishWriting")) : 0;
+
+    char msg[128];
+    snprintf(msg, sizeof(msg), "movie frames=%lu finish=%d status=%ld", frames, ok,
+             (long)(NSInteger)OBJC_MSG(writer, "status"));
+    logline(msg);
+
+    if (ok && frames > 0) {
+        remove(path);
+        if (rename(OUT_MOVIE, path) != 0) logline("movie replace failed");
+        else logline("movie graded");
+    } else {
+        remove(OUT_MOVIE);
+    }
+}
+
 /* ---- ObjC runtime hooks ---- */
 
 static IMP origSetHDRMode = NULL;
@@ -636,6 +773,8 @@ static IMP origIsFrontSmartHDR = NULL;
 static IMP origFileDataRep = NULL;
 static IMP origAppendSampleBuffer = NULL;
 static IMP origStartRecording = NULL;
+static IMP origFinishRecording = NULL;
+static int delegateHooked = 0;
 static unsigned long videoFramesGraded = 0;
 
 static void hook_setHDRMode(id self, SEL _cmd, long long mode) {
@@ -727,8 +866,42 @@ static int hook_appendSampleBuffer(id self, SEL _cmd, void *sampleBuffer) {
     return ((int (*)(id, SEL, void *))origAppendSampleBuffer)(self, _cmd, sampleBuffer);
 }
 
+static void hook_finishRecording(id self, SEL _cmd, id output, id url, id connections, id error) {
+    ((void (*)(id, SEL, id, id, id, id))origFinishRecording)(self, _cmd, output, url, connections, error);
+    if (!url) return;
+    id nsPath = OBJC_MSG(url, "path");
+    const char *path = nsPath ? ((const char *(*)(id, SEL))objc_msgSendFn)(nsPath, sel_registerName("UTF8String")) : NULL;
+    if (!path) return;
+    CFDictionaryRef prefs = load_tweak_prefs();
+    int enabled = pref_bool(prefs, "Enabled", 0);
+    if (enabled) {
+        char msg[256];
+        snprintf(msg, sizeof(msg), "grading movie %s", path);
+        logline(msg);
+        grade_movie_path(path, prefs);
+    }
+    if (prefs) CFRel(prefs);
+}
+
 static void hook_startRecording(id self, SEL _cmd, void *url, id delegate) {
     logline("movie recording started");
+    if (delegate && !delegateHooked) {
+        Class dcls = object_getClassFn ? object_getClassFn(delegate) : NULL;
+        if (dcls) {
+            const char *cname = class_getNameFn ? class_getNameFn(dcls) : "?";
+            char msg[160];
+            snprintf(msg, sizeof(msg), "recording delegate=%s", cname ? cname : "?");
+            logline(msg);
+            SEL fin = sel_registerName("captureOutput:didFinishRecordingToOutputFileAtURL:fromConnections:error:");
+            Method m = class_getInstanceMethodFn(dcls, fin);
+            if (m) {
+                origFinishRecording = method_getImplementationFn(m);
+                method_setImplementationFn(m, (IMP)hook_finishRecording);
+                delegateHooked = 1;
+                logline("hooked recording finish delegate");
+            }
+        }
+    }
     ((void (*)(id, SEL, void *, id))origStartRecording)(self, _cmd, url, delegate);
 }
 
