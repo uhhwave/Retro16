@@ -19,6 +19,7 @@ extern SEL sel_registerName(const char *);
 
 extern void *CFStringCreateWithCString(void *, const char *, unsigned int);
 extern void *CFAutorelease(void *);
+extern void *CFRet(const void *);
 extern long write(int, const void *, unsigned long);
 extern void *fopen(const char *, const char *);
 extern unsigned long fwrite(const void *, unsigned long, unsigned long, void *);
@@ -60,13 +61,13 @@ static id retro_specifiers(id self, SEL cmd) {
     id r = objc_msgSend4(self, sel_registerName("loadSpecifiersFromPlistName:target:bundle:"),
                          (id)rootName, self, bundle);
     if (!r) { slog("loadSpecifiers(bundle) returned NULL"); return 0; }
-    if (ivar) object_setIvar(self, ivar, r);
+    if (ivar) object_setIvar(self, ivar, (id)CFRet(r));
     unsigned long (*countImp)(id, SEL) = (unsigned long (*)(id, SEL))objc_msgSend1;
     unsigned long cnt = countImp(r, sel_registerName("count"));
     char m[100];
     snprintf(m, sizeof(m), "loadSpecifiers(bundle) count=%lu", cnt);
     slog(m);
-    return CFAutorelease(r);
+    return r;
 }
 
 __attribute__((constructor)) static void retro_settings_init(void) {
