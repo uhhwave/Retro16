@@ -717,15 +717,17 @@ static void grade_movie_path(const char *path, CFDictionaryRef prefs) {
         if (aROut) OBJC_MSG(reader, "addOutput:", aROut);
     }
 
-    logline("movie stage 4 writer");
+    logline("movie stage 4a settings");
     id fmtHint = OBJC_MSG0(vTrack, "formatDescription");
     const char *wKeys[] = { "AVVideoCodecKey" };
     id wVals[] = { ns_str("avc1") };
     id wSettings = ns_dict(wKeys, wVals, 1);
 
+    logline("movie stage 4b writer");
     id writer = OBJC_MSG(objc_getClass("AVAssetWriter"), "assetWriterWithURL:fileType:error:",
                          dstURL, ns_str("com.apple.quicktime-movie"), &err);
     if (!writer) { logline("movie writer failed"); return; }
+    logline("movie stage 4c video input");
     id wIn = fmtHint
         ? OBJC_MSG(objc_getClass("AVAssetWriterInput"),
                    "assetWriterInputWithMediaType:outputSettings:sourceFormatHint:",
@@ -733,6 +735,7 @@ static void grade_movie_path(const char *path, CFDictionaryRef prefs) {
         : OBJC_MSG(objc_getClass("AVAssetWriterInput"), "assetWriterInputWithMediaType:outputSettings:",
                    ns_str("vide"), wSettings);
     if (!wIn || !OBJC_MSG(writer, "addInput:", wIn)) { logline("movie writer input failed"); return; }
+    logline("movie stage 4d audio input");
     id aWIn = NULL;
     if (aROut) {
         aWIn = OBJC_MSG(objc_getClass("AVAssetWriterInput"), "assetWriterInputWithMediaType:outputSettings:",
@@ -955,7 +958,9 @@ __attribute__((constructor)) static void retro16_init(void) {
     if (!load_syms()) { logline("symbol load FAILED"); return; }
     const char *proc = getprogname();
     logline(proc ? proc : "unknown");
-    void (*setExc)(void (*)(id)) = (void (*)(void (*)(id)))dlsym((void *)0, "NSSetUncaughtExceptionHandler");
+    void *lf = dlopen("/System/Library/Frameworks/Foundation.framework/Foundation", 2);
+    void (*setExc)(void (*)(id)) = lf ? (void (*)(void (*)(id)))dlsym(lf, "NSSetUncaughtExceptionHandler") : NULL;
+    if (!setExc) setExc = (void (*)(void (*)(id)))dlsym((void *)0, "NSSetUncaughtExceptionHandler");
     if (setExc) { setExc(retro_uncaught_exception); logline("exception handler set"); }
     else logline("no exception handler");
 
