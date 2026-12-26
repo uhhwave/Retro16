@@ -61,8 +61,20 @@ static IMP (*method_setImplementationFn)(Method, IMP);
 static id (*objc_msgSendFn)(id, SEL, ...);
 static Class (*object_getClassFn)(id);
 static const char *(*class_getNameFn)(Class);
-#define OBJC_MSG(target, selName, ...) \
-    ((id (*)(id, SEL, ...))objc_msgSendFn)((id)(target), sel_registerName(selName), ##__VA_ARGS__)
+/* arm64 passes variadic args on the stack but objc_msgSend expects registers:
+ * dispatch to exact non-variadic prototypes instead of a variadic cast. */
+#define OBJC_MSG0(t, s) \
+    ((id (*)(id, SEL))objc_msgSendFn)((id)(t), sel_registerName(s))
+#define OBJC_MSG1(t, s, a) \
+    ((id (*)(id, SEL, id))objc_msgSendFn)((id)(t), sel_registerName(s), (id)(a))
+#define OBJC_MSG2(t, s, a, b) \
+    ((id (*)(id, SEL, id, id))objc_msgSendFn)((id)(t), sel_registerName(s), (id)(a), (id)(b))
+#define OBJC_MSG3(t, s, a, b, c) \
+    ((id (*)(id, SEL, id, id, id))objc_msgSendFn)((id)(t), sel_registerName(s), (id)(a), (id)(b), (id)(c))
+#define OBJC_MSG4(t, s, a, b, c, d) \
+    ((id (*)(id, SEL, id, id, id, id))objc_msgSendFn)((id)(t), sel_registerName(s), (id)(a), (id)(b), (id)(c), (id)(d))
+#define _OBJC_PICK(_1,_2,_3,_4,_5,_6,NAME,...) NAME
+#define OBJC_MSG(...) _OBJC_PICK(__VA_ARGS__, OBJC_MSG4, OBJC_MSG3, OBJC_MSG2, OBJC_MSG1, OBJC_MSG0)(__VA_ARGS__)
 #define objc_getClass objc_getClassFn
 #define sel_registerName sel_registerNameFn
 #define class_getInstanceMethod class_getInstanceMethodFn
