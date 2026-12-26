@@ -81,6 +81,7 @@ static void *libCF, *libCG, *libIO, *libObjC, *libCM, *libCV;
 
 /* CoreFoundation */
 static CFStringRef (*CFStr)(void *, const char *, unsigned int);
+static CFTypeRef (*CFAutorelease)(CFTypeRef);
 static CFPropertyListRef (*CFCopyAppVal)(CFStringRef, CFStringRef);
 static CFPropertyListRef (*CFCopyVal)(CFStringRef, CFStringRef, CFStringRef, CFStringRef);
 static void (*CFSetAppVal)(CFStringRef, CFPropertyListRef, CFStringRef);
@@ -167,6 +168,7 @@ static int load_syms(void) {
     class_getNameFn = dlsym(libObjC, "class_getName");
 
     CFStr = dlsym(libCF, "CFStringCreateWithCString");
+    CFAutorelease = dlsym(libCF, "CFAutorelease");
     CFCopyAppVal = dlsym(libCF, "CFPreferencesCopyAppValue");
     CFCopyVal = dlsym(libCF, "CFPreferencesCopyValue");
     CFSetAppVal = dlsym(libCF, "CFPreferencesSetAppValue");
@@ -642,7 +644,9 @@ static void grade_pixel_buffer(void *pb, CFDictionaryRef prefs, unsigned long *f
 #define OUT_MOVIE "/var/mobile/Media/DCIM/.retro16_out.mov"
 
 static id ns_str(const char *s) {
-    return OBJC_MSG(objc_getClass("NSString"), "stringWithUTF8String:", s);
+    CFStringRef cf = cstr(s);
+    if (!cf) return NULL;
+    return (id)(CFAutorelease ? CFAutorelease(cf) : cf);
 }
 
 static id ns_dict(const char *const *keys, id const *vals, unsigned int count) {
