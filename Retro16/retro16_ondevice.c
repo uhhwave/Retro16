@@ -153,6 +153,7 @@ static int (*CMSampleBufferCreateReadyWithImageBuffer)(void *, void *, void *, c
 static int (*CMVideoFormatDescriptionCreateForImageBuffer)(void *, void *, void **);
 static int (*CVPixelBufferCreate)(void *, unsigned long, unsigned long, unsigned int, void *, void **);
 static int (*CVPixelBufferPoolCreatePixelBuffer)(void *, void *, void **);
+static int (*CVPixelBufferPoolCreate)(void *, void *, void *, void **);
 static int (*CVPixelBufferLockBaseAddress)(void *, unsigned long);
 static int (*CVPixelBufferUnlockBaseAddress)(void *, unsigned long);
 static void *(*CVPixelBufferGetBaseAddress)(void *);
@@ -246,6 +247,7 @@ static int load_syms(void) {
         CMVideoFormatDescriptionCreateForImageBuffer = dlsym(libCM, "CMVideoFormatDescriptionCreateForImageBuffer");
         CVPixelBufferCreate = dlsym(libCV, "CVPixelBufferCreate");
         CVPixelBufferPoolCreatePixelBuffer = dlsym(libCV, "CVPixelBufferPoolCreatePixelBuffer");
+        CVPixelBufferPoolCreate = dlsym(libCV, "CVPixelBufferPoolCreate");
         CVPixelBufferLockBaseAddress = dlsym(libCV, "CVPixelBufferLockBaseAddress");
         CVPixelBufferUnlockBaseAddress = dlsym(libCV, "CVPixelBufferUnlockBaseAddress");
         CVPixelBufferGetBaseAddress = dlsym(libCV, "CVPixelBufferGetBaseAddress");
@@ -1027,6 +1029,29 @@ static void grade_movie_path(const char *path, CFDictionaryRef prefs, char *outP
     SEL selReady = sel_registerName("isReadyForMoreMediaData");
     Method mReady = class_getInstanceMethodFn(objc_getClass("AVAssetWriterInput"), selReady);
     BOOL (*isReady)(id, SEL) = mReady ? (BOOL (*)(id, SEL))method_getImplementationFn(mReady) : NULL;
+    if (!pool && adaptor) {
+        pool = OBJC_MSG0(adaptor, "pixelBufferPool");
+        logline(pool ? "movie pool created after startWriting" : "movie pool still NULL after startWriting");
+    }
+    if (!pool && CVPixelBufferPoolCreate && fmtKey) {
+        CFStringRef kw = libCV ? *(CFStringRef *)dlsym(libCV, "kCVPixelBufferWidthKey") : NULL;
+        CFStringRef kh = libCV ? *(CFStringRef *)dlsym(libCV, "kCVPixelBufferHeightKey") : NULL;
+        int pf420 = (int)FMT_420F;
+        CFNumberRef npf = CFNumCreate ? CFNumCreate(0, kCFNumberSInt32Type, &pf420) : NULL;
+        long long lw = (long long)CVPixelBufferGetWidth(firstPB);
+        long long lh = (long long)CVPixelBufferGetHeight(firstPB);
+        id pa = OBJC_MSG(objc_getClass("NSMutableDictionary"), "dictionary");
+        if (npf) OBJC_MSG(pa, "setObject:forKey:", (id)npf, (id)fmtKey);
+        if (kw) OBJC_MSG(pa, "setObject:forKey:",
+                         OBJC_MSG(objc_getClass("NSNumber"), "numberWithLongLong:", lw), (id)kw);
+        if (kh) OBJC_MSG(pa, "setObject:forKey:",
+                         OBJC_MSG(objc_getClass("NSNumber"), "numberWithLongLong:", lh), (id)kh);
+        int pr = CVPixelBufferPoolCreate(NULL, pa, NULL, &pool);
+        char pm[120];
+        snprintf(pm, sizeof(pm), "movie own pool ret=%d pool=%d", pr, pool ? 1 : 0);
+        logline(pm);
+        if (npf) CFRel(npf);
+    }
     unsigned long frames = 0;
     void *sbuf = firstBuf;
     while (1) {
@@ -1067,11 +1092,13 @@ static void grade_movie_path(const char *path, CFDictionaryRef prefs, char *outP
         void *asbuf = firstAudioBuf;
         while (1) {
             if (!asbuf) break;
+            int audioReady = 1;
             if (aReady) {
                 int spins = 0;
-                while (!aReady(aWIn, selAReady) && spins++ < 2000) usleep(500);
+                while (!aReady(aWIn, selAReady) && spins++ < 10000) usleep(500);
+                audioReady = aReady(aWIn, selAReady);
             }
-            OBJC_MSG(aWIn, "appendSampleBuffer:", asbuf);
+            if (audioReady) OBJC_MSG(aWIn, "appendSampleBuffer:", asbuf);
             CFRel(asbuf);
             asbuf = (void *)OBJC_MSG0(aROut, "copyNextSampleBuffer");
         }
