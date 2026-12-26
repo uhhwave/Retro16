@@ -702,9 +702,14 @@ static void grade_movie_path(const char *path, CFDictionaryRef prefs) {
     id reader = OBJC_MSG(objc_getClass("AVAssetReader"), "assetReaderWithAsset:error:", asset, &err);
     if (!reader) { logline("movie reader failed"); return; }
 
-    const char *rKeys[] = { "kCVPixelBufferPixelFormatTypeKey" };
-    id rVals[] = { OBJC_MSG(objc_getClass("NSNumber"), "numberWithInt:", 0x34323066) }; /* '420f' */
-    id rSettings = ns_dict(rKeys, rVals, 1);
+    id rSettings = OBJC_MSG(objc_getClass("NSDictionary"), "dictionaryWithObject:forKey:",
+                            OBJC_MSG(objc_getClass("NSNumber"), "numberWithInt:", 0x34323066), /* '420f' */
+                            ns_str("kCVPixelBufferPixelFormatTypeKey"));
+    id rDesc = rSettings ? OBJC_MSG0(rSettings, "description") : NULL;
+    const char *rStr = rDesc ? ((const char *(*)(id, SEL))objc_msgSendFn)(rDesc, sel_registerName("UTF8String")) : "(null)";
+    char logbuf[256];
+    snprintf(logbuf, sizeof(logbuf), "movie rSettings=%s", rStr ? rStr : "(null)");
+    logline(logbuf);
     id rOut = OBJC_MSG(objc_getClass("AVAssetReaderTrackOutput"),
                        "assetReaderTrackOutputWithTrack:outputSettings:", vTrack, rSettings);
     if (!rOut || !OBJC_MSG(reader, "addOutput:", rOut)) { logline("movie reader output failed"); return; }
@@ -743,11 +748,12 @@ static void grade_movie_path(const char *path, CFDictionaryRef prefs) {
     logline(dim);
     vw &= ~1LL; vh &= ~1LL;
 
-    const char *wKeys[] = { "AVVideoCodecKey", "AVVideoWidthKey", "AVVideoHeightKey" };
-    id wVals[] = { ns_str("avc1"),
-                   OBJC_MSG(objc_getClass("NSNumber"), "numberWithLongLong:", vw),
-                   OBJC_MSG(objc_getClass("NSNumber"), "numberWithLongLong:", vh) };
-    id wSettings = ns_dict(wKeys, wVals, 3);
+    id wSettings = OBJC_MSG0(objc_getClass("NSMutableDictionary"), "dictionary");
+    OBJC_MSG(wSettings, "setObject:forKey:", ns_str("avc1"), ns_str("AVVideoCodecKey"));
+    OBJC_MSG(wSettings, "setObject:forKey:",
+             OBJC_MSG(objc_getClass("NSNumber"), "numberWithLongLong:", vw), ns_str("AVVideoWidthKey"));
+    OBJC_MSG(wSettings, "setObject:forKey:",
+             OBJC_MSG(objc_getClass("NSNumber"), "numberWithLongLong:", vh), ns_str("AVVideoHeightKey"));
 
     logline("movie stage 4b writer");
     id writer = OBJC_MSG(objc_getClass("AVAssetWriter"), "assetWriterWithURL:fileType:error:",
