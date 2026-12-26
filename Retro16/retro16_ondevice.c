@@ -939,7 +939,14 @@ static void grade_movie_path(const char *path, CFDictionaryRef prefs, char *outP
             while (!isReady(wIn, selReady) && spins++ < 2000) usleep(500);
         }
         void *appendBuf = grade_sample_buffer(sbuf, prefs, &frames);
-        OBJC_MSG(wIn, "appendSampleBuffer:", appendBuf);
+        if (frames <= 1) {
+            long ar = (long)(NSInteger)OBJC_MSG(wIn, "appendSampleBuffer:", appendBuf);
+            char am[100];
+            snprintf(am, sizeof(am), "movie first append=%ld", ar);
+            logline(am);
+        } else {
+            OBJC_MSG(wIn, "appendSampleBuffer:", appendBuf);
+        }
         if (appendBuf != sbuf) CFRel(appendBuf);
         CFRel(sbuf);
         sbuf = (void *)OBJC_MSG0(rOut, "copyNextSampleBuffer");
@@ -969,10 +976,12 @@ static void grade_movie_path(const char *path, CFDictionaryRef prefs, char *outP
     BOOL (*finishWriting)(id, SEL) = (BOOL (*)(id, SEL))method_getImplementationFn(
         class_getInstanceMethodFn(objc_getClass("AVAssetWriter"), sel_registerName("finishWriting")));
     int ok = finishWriting ? finishWriting(writer, sel_registerName("finishWriting")) : 0;
-
-    char msg[128];
-    snprintf(msg, sizeof(msg), "movie frames=%lu finish=%d status=%ld", frames, ok,
-             (long)(NSInteger)OBJC_MSG(writer, "status"));
+    long finStatus = (long)(NSInteger)OBJC_MSG(writer, "status");
+    id werr = OBJC_MSG0(writer, "error");
+    id wd = werr ? OBJC_MSG0(werr, "localizedDescription") : NULL;
+    const char *ws = wd ? ((const char *(*)(id, SEL))objc_msgSendFn)(wd, sel_registerName("UTF8String")) : "(none)";
+    char msg[400];
+    snprintf(msg, sizeof(msg), "movie frames=%lu finish=%d status=%ld err=%s", frames, ok, finStatus, ws ? ws : "(null)");
     logline(msg);
 
     if (ok && frames > 0) {
