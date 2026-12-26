@@ -238,7 +238,7 @@ static int load_syms(void) {
         CVPixelBufferGetPixelFormatType = dlsym(libCV, "CVPixelBufferGetPixelFormatType");
     }
     void (*setExc)(void (*)(id)) = (void (*)(void (*)(id)))dlsym((void *)0, "NSSetUncaughtExceptionHandler");
-    if (setExc) setExc(retro_uncaught_exception);
+    if (setExc) { setExc(retro_uncaught_exception); logline("exception handler set"); }
     return CFStr && CFCopyAppVal && CFSetVal && CFAppSync && CFNumCreate && CFDataCreateMutable &&
            CFDictGetValue && CFDataCreate && CFRet && CFBoolGetValue &&
            CGSrcCreateData && CGDestCreateData &&
@@ -716,24 +716,20 @@ static void grade_movie_path(const char *path, CFDictionaryRef prefs) {
         if (aROut) OBJC_MSG(reader, "addOutput:", aROut);
     }
 
-    CGSize natural = ((CGSize (*)(id, SEL))objc_msgSendFn)(vTrack, sel_registerName("naturalSize"));
-    long long width = (long long)(natural.width > 0 ? natural.width : 1920);
-    long long height = (long long)(natural.height > 0 ? natural.height : 1080);
-    id numW = OBJC_MSG(objc_getClass("NSNumber"), "numberWithLongLong:", width);
-    id numH = OBJC_MSG(objc_getClass("NSNumber"), "numberWithLongLong:", height);
-    id numBitrate = OBJC_MSG(objc_getClass("NSNumber"), "numberWithLongLong:", 12000000LL);
-    const char *bKeys[] = { "AVVideoAverageBitRateKey" };
-    id bVals[] = { numBitrate };
-    id bitrateOpts = ns_dict(bKeys, bVals, 1);
-    const char *wKeys[] = { "AVVideoCodecKey", "AVVideoWidthKey", "AVVideoHeightKey", "AVVideoCompressionPropertiesKey" };
-    id wVals[] = { ns_str("avc1"), numW, numH, bitrateOpts };
-    id wSettings = ns_dict(wKeys, wVals, 4);
+    id fmtHint = OBJC_MSG0(vTrack, "formatDescription");
+    const char *wKeys[] = { "AVVideoCodecKey" };
+    id wVals[] = { ns_str("avc1") };
+    id wSettings = ns_dict(wKeys, wVals, 1);
 
     id writer = OBJC_MSG(objc_getClass("AVAssetWriter"), "assetWriterWithURL:fileType:error:",
                          dstURL, ns_str("com.apple.quicktime-movie"), &err);
     if (!writer) { logline("movie writer failed"); return; }
-    id wIn = OBJC_MSG(objc_getClass("AVAssetWriterInput"), "assetWriterInputWithMediaType:outputSettings:",
-                      ns_str("vide"), wSettings);
+    id wIn = fmtHint
+        ? OBJC_MSG(objc_getClass("AVAssetWriterInput"),
+                   "assetWriterInputWithMediaType:outputSettings:sourceFormatHint:",
+                   ns_str("vide"), wSettings, fmtHint)
+        : OBJC_MSG(objc_getClass("AVAssetWriterInput"), "assetWriterInputWithMediaType:outputSettings:",
+                   ns_str("vide"), wSettings);
     if (!wIn || !OBJC_MSG(writer, "addInput:", wIn)) { logline("movie writer input failed"); return; }
     id aWIn = NULL;
     if (aROut) {
