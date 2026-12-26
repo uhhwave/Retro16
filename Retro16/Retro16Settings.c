@@ -11,6 +11,10 @@ extern Class objc_getClass(const char *);
 extern Class objc_allocateClassPair(Class, const char *, unsigned long);
 extern void objc_registerClassPair(Class);
 extern int class_addMethod(Class, SEL, IMP, const char *);
+extern int class_addIvar(Class, const char *, unsigned long, unsigned char, const char *);
+extern id object_getIvar(id, void *);
+extern void object_setIvar(id, void *, id);
+extern void *class_getInstanceVariable(Class, const char *);
 extern SEL sel_registerName(const char *);
 
 extern void *CFStringCreateWithCString(void *, const char *, unsigned int);
@@ -30,13 +34,20 @@ static void slog(const char *s) {
 
 static id (*objc_msgSend4)(id, SEL, id, id, id) = 0;
 static id (*objc_msgSend1)(id, SEL, id) = 0;
+static id (*objc_msgSend2)(id, SEL, unsigned long) = 0;
 
 static id retro_specifiers(id self, SEL cmd) {
+    void *ivar = class_getInstanceVariable(objc_getClass("Retro16SettingsController"), "_specifiers");
+    if (ivar) {
+        id cached = object_getIvar(self, ivar);
+        if (cached) { slog("specifiers cached"); return cached; }
+    }
     slog("specifiers called");
     if (!objc_msgSend4) {
         void *libObjC = dlopen("/usr/lib/libobjc.A.dylib", 2);
         objc_msgSend4 = libObjC ? (id (*)(id, SEL, id, id, id))dlsym(libObjC, "objc_msgSend") : 0;
         objc_msgSend1 = libObjC ? (id (*)(id, SEL, id))dlsym(libObjC, "objc_msgSend") : 0;
+        objc_msgSend2 = libObjC ? (id (*)(id, SEL, unsigned long))dlsym(libObjC, "objc_msgSend") : 0;
     }
     if (!objc_msgSend4 || !objc_msgSend1) { slog("objc_msgSend missing"); return 0; }
     void *rootName = CFStringCreateWithCString(0, "Root", 0x08000100);
@@ -49,12 +60,13 @@ static id retro_specifiers(id self, SEL cmd) {
     id r = objc_msgSend4(self, sel_registerName("loadSpecifiersFromPlistName:target:bundle:"),
                          (id)rootName, self, bundle);
     if (!r) { slog("loadSpecifiers(bundle) returned NULL"); return 0; }
+    if (ivar) object_setIvar(self, ivar, r);
     unsigned long (*countImp)(id, SEL) = (unsigned long (*)(id, SEL))objc_msgSend1;
     unsigned long cnt = countImp(r, sel_registerName("count"));
     char m[100];
     snprintf(m, sizeof(m), "loadSpecifiers(bundle) count=%lu", cnt);
     slog(m);
-    return r;
+    return CFAutorelease(r);
 }
 
 __attribute__((constructor)) static void retro_settings_init(void) {
@@ -64,6 +76,7 @@ __attribute__((constructor)) static void retro_settings_init(void) {
     if (objc_getClass("Retro16SettingsController")) { slog("class already exists"); return; }
     Class cls = objc_allocateClassPair(ps, "Retro16SettingsController", 0);
     if (!cls) { slog("allocateClassPair failed"); return; }
+    class_addIvar(cls, "_specifiers", sizeof(id), (unsigned char)__alignof__(id), "@");
     class_addMethod(cls, sel_registerName("specifiers"), (IMP)retro_specifiers, "@@:");
     objc_registerClassPair(cls);
     slog("class registered");
