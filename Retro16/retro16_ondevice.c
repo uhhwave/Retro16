@@ -144,6 +144,7 @@ static int (*CGDestFinalize)(CGImageDestinationRef);
 
 /* CoreMedia / CoreVideo */
 static void *(*CMSampleBufferGetImageBuffer)(void *);
+static void *(*CMSampleBufferGetFormatDescription)(void *);
 static int (*CVPixelBufferLockBaseAddress)(void *, unsigned long);
 static int (*CVPixelBufferUnlockBaseAddress)(void *, unsigned long);
 static void *(*CVPixelBufferGetBaseAddress)(void *);
@@ -229,6 +230,7 @@ static int load_syms(void) {
     CGDestFinalize = dlsym(libIO, "CGImageDestinationFinalize");
     if (libCM && libCV) {
         CMSampleBufferGetImageBuffer = dlsym(libCM, "CMSampleBufferGetImageBuffer");
+        CMSampleBufferGetFormatDescription = dlsym(libCM, "CMSampleBufferGetFormatDescription");
         CVPixelBufferLockBaseAddress = dlsym(libCV, "CVPixelBufferLockBaseAddress");
         CVPixelBufferUnlockBaseAddress = dlsym(libCV, "CVPixelBufferUnlockBaseAddress");
         CVPixelBufferGetBaseAddress = dlsym(libCV, "CVPixelBufferGetBaseAddress");
@@ -779,7 +781,29 @@ static void grade_movie_path(const char *path, CFDictionaryRef prefs) {
     id wIn = OBJC_MSG(objc_getClass("AVAssetWriterInput"), "assetWriterInputWithMediaType:outputSettings:",
                       ns_str("vide"), wSettings);
     if (!wIn) { logline("movie wIn NULL"); CFRel(firstBuf); return; }
-    if (!OBJC_MSG(writer, "addInput:", wIn)) { logline("movie addInput failed"); CFRel(firstBuf); return; }
+    BOOL wAdded = (BOOL)(NSInteger)OBJC_MSG(writer, "addInput:", wIn);
+    if (!wAdded) {
+        long wst = (long)(NSInteger)OBJC_MSG0(writer, "status");
+        id werr = OBJC_MSG0(writer, "error");
+        id wd = werr ? OBJC_MSG0(werr, "localizedDescription") : NULL;
+        const char *ws = wd ? ((const char *(*)(id, SEL))objc_msgSendFn)(wd, sel_registerName("UTF8String")) : "(none)";
+        char msg[300];
+        snprintf(msg, sizeof(msg), "movie addInput failed status=%ld err=%s", wst, ws ? ws : "(null)");
+        logline(msg);
+        /* Retry with sourceFormatHint from first buffer's format description. */
+        id cmFmt = firstBuf ? (id)CMSampleBufferGetFormatDescription(firstBuf) : NULL;
+        if (cmFmt) {
+            id wIn2 = OBJC_MSG(objc_getClass("AVAssetWriterInput"),
+                               "assetWriterInputWithMediaType:outputSettings:sourceFormatHint:",
+                               ns_str("vide"), wSettings, cmFmt);
+            if (wIn2 && (BOOL)(NSInteger)OBJC_MSG(writer, "addInput:", wIn2)) {
+                wIn = wIn2;
+                wAdded = 1;
+                logline("movie addInput succeeded with format hint");
+            }
+        }
+        if (!wAdded) { CFRel(firstBuf); return; }
+    }
     logline("movie stage 4d audio input");
     id aWIn = NULL;
     if (aROut) {
