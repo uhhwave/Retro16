@@ -33,6 +33,7 @@ extern size_t fread(void *, size_t, size_t, FILE *);
 extern size_t fwrite(const void *, size_t, size_t, FILE *);
 extern int remove(const char *);
 extern int rename(const char *, const char *);
+extern char *getenv(const char *);
 extern void *malloc(size_t);
 extern void free(void *);
 
@@ -656,7 +657,12 @@ static void grade_pixel_buffer(void *pb, CFDictionaryRef prefs, unsigned long *f
 
 /* ---- Finished movie grading (AVAssetReader -> grade -> AVAssetWriter) ---- */
 
-#define OUT_MOVIE "/var/mobile/Media/DCIM/.retro16_out.mov"
+static const char *out_movie_path(char *buf, unsigned long len) {
+    const char *td = getenv("TMPDIR");
+    if (!td || !*td) td = "/tmp";
+    snprintf(buf, len, "%s/retro16_out.mov", td);
+    return buf;
+}
 
 static void retro_uncaught_exception(id ex) {
     if (!ex || !objc_msgSendFn) return;
@@ -685,12 +691,14 @@ static id ns_dict(const char *const *keys, id const *vals, unsigned int count) {
     return OBJC_MSG(objc_getClass("NSDictionary"), "dictionaryWithObjects:forKeys:", b, a);
 }
 
-static void grade_movie_path(const char *path, CFDictionaryRef prefs) {
+static void grade_movie_path(const char *path, CFDictionaryRef prefs, char *outPath, unsigned long outLen) {
+    out_movie_path(outPath, outLen);
+    remove(outPath);
     if (!path || !objc_msgSendFn) return;
     logline("movie stage 1 urls");
     Class clsURL = objc_getClass("NSURL");
     id srcURL = OBJC_MSG(clsURL, "fileURLWithPath:", ns_str(path));
-    id dstURL = OBJC_MSG(clsURL, "fileURLWithPath:", ns_str(OUT_MOVIE));
+    id dstURL = OBJC_MSG(clsURL, "fileURLWithPath:", ns_str(outPath));
     if (!srcURL || !dstURL) { logline("movie urls failed"); return; }
 
     logline("movie stage 2 asset");
@@ -880,11 +888,9 @@ static void grade_movie_path(const char *path, CFDictionaryRef prefs) {
     logline(msg);
 
     if (ok && frames > 0) {
-        remove(path);
-        if (rename(OUT_MOVIE, path) != 0) logline("movie replace failed");
-        else logline("movie graded");
+        logline("movie graded");
     } else {
-        remove(OUT_MOVIE);
+        remove(outPath);
     }
 }
 
@@ -992,22 +998,32 @@ static int hook_appendSampleBuffer(id self, SEL _cmd, void *sampleBuffer) {
 }
 
 static void hook_finishRecording(id self, SEL _cmd, id output, id url, id connections, id error) {
-    ((void (*)(id, SEL, id, id, id, id))origFinishRecording)(self, _cmd, output, url, connections, error);
-    if (!url) return;
-    id nsPath = OBJC_MSG(url, "path");
-    const char *path = nsPath ? ((const char *(*)(id, SEL))objc_msgSendFn)(nsPath, sel_registerName("UTF8String")) : NULL;
-    if (!path) return;
-    CFDictionaryRef prefs = load_tweak_prefs();
-    FILE *flag = fopen("/tmp/retro16_video_fail", "r");
-    if (flag) { fclose(flag); logline("movie grading disabled after prior exception"); if (prefs) CFRel(prefs); return; }
-    int enabled = pref_bool(prefs, "Enabled", 0);
-    if (enabled) {
-        char msg[256];
-        snprintf(msg, sizeof(msg), "grading movie %s", path);
-        logline(msg);
-        grade_movie_path(path, prefs);
+    id finalURL = url;
+    char outPath[512];
+    if (url) {
+        id nsPath = OBJC_MSG(url, "path");
+        const char *path = nsPath ? ((const char *(*)(id, SEL))objc_msgSendFn)(nsPath, sel_registerName("UTF8String")) : NULL;
+        if (path) {
+            CFDictionaryRef prefs = load_tweak_prefs();
+            FILE *flag = fopen("/tmp/retro16_video_fail", "r");
+            if (flag) {
+                fclose(flag);
+                logline("movie grading disabled after prior exception");
+            } else if (prefs && pref_bool(prefs, "Enabled", 0)) {
+                char msg[256];
+                snprintf(msg, sizeof(msg), "grading movie %s", path);
+                logline(msg);
+                grade_movie_path(path, prefs, outPath, sizeof(outPath));
+                FILE *ok = fopen(outPath, "r");
+                if (ok) {
+                    fclose(ok);
+                    finalURL = OBJC_MSG(objc_getClass("NSURL"), "fileURLWithPath:", ns_str(outPath));
+                }
+            }
+            if (prefs) CFRel(prefs);
+        }
     }
-    if (prefs) CFRel(prefs);
+    ((void (*)(id, SEL, id, id, id, id))origFinishRecording)(self, _cmd, output, finalURL, connections, error);
 }
 
 static void hook_startRecording(id self, SEL _cmd, void *url, id delegate) {
