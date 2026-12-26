@@ -973,9 +973,15 @@ static void grade_movie_path(const char *path, CFDictionaryRef prefs, char *outP
         return;
     }
     OBJC_MSG(wIn, "setExpectsMediaDataInRealTime:", (long long)1);
+    int pfVal = (int)FMT_420F;
+    CFNumberRef pfNum = CFNumCreate ? CFNumCreate(0, kCFNumberSInt32Type, &pfVal) : NULL;
+    id attrs = (pfNum && fmtKey)
+        ? OBJC_MSG(objc_getClass("NSDictionary"), "dictionaryWithObject:forKey:", (id)pfNum, (id)fmtKey)
+        : NULL;
     id adaptor = OBJC_MSG(objc_getClass("AVAssetWriterInputPixelBufferAdaptor"),
                           "assetWriterInputPixelBufferAdaptorWithAssetWriterInput:sourcePixelBufferAttributes:",
-                          wIn, NULL);
+                          wIn, attrs);
+    if (pfNum) CFRel(pfNum);
     void *pool = adaptor ? OBJC_MSG0(adaptor, "pixelBufferPool") : NULL;
     char apm[100];
     snprintf(apm, sizeof(apm), "movie adaptor=%d pool=%d", adaptor ? 1 : 0, pool ? 1 : 0);
