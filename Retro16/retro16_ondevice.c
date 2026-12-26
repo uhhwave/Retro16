@@ -717,26 +717,34 @@ static void grade_movie_path(const char *path, CFDictionaryRef prefs) {
         if (aROut) OBJC_MSG(reader, "addOutput:", aROut);
     }
 
-    logline("movie stage 4a settings");
-    id fds = OBJC_MSG0(vTrack, "formatDescriptions");
-    id fmtHint = (fds && (NSInteger)OBJC_MSG0(fds, "count") > 0)
-        ? OBJC_MSG(fds, "objectAtIndex:", 0UL) : NULL;
-    const char *wKeys[] = { "AVVideoCodecKey" };
-    id wVals[] = { ns_str("avc1") };
-    id wSettings = ns_dict(wKeys, wVals, 1);
+    logline("movie stage 4a first frame");
+    if (!OBJC_MSG(reader, "startReading")) { logline("movie reader start failed"); return; }
+    void *firstBuf = (void *)OBJC_MSG0(rOut, "copyNextSampleBuffer");
+    void *firstPB = firstBuf && CMSampleBufferGetImageBuffer ? CMSampleBufferGetImageBuffer(firstBuf) : NULL;
+    if (!firstPB) { logline("movie no frames"); return; }
+    long long vw = (long long)CVPixelBufferGetWidth(firstPB);
+    long long vh = (long long)CVPixelBufferGetHeight(firstPB);
+    unsigned int pf = CVPixelBufferGetPixelFormatType ? CVPixelBufferGetPixelFormatType(firstPB) : 0;
+    char dim[128];
+    snprintf(dim, sizeof(dim), "movie frame=%lldx%lld fmt=0x%x", vw, vh, pf);
+    logline(dim);
+    vw &= ~1LL; vh &= ~1LL;
+
+    const char *wKeys[] = { "AVVideoCodecKey", "AVVideoWidthKey", "AVVideoHeightKey" };
+    id wVals[] = { ns_str("avc1"),
+                   OBJC_MSG(objc_getClass("NSNumber"), "numberWithLongLong:", vw),
+                   OBJC_MSG(objc_getClass("NSNumber"), "numberWithLongLong:", vh) };
+    id wSettings = ns_dict(wKeys, wVals, 3);
 
     logline("movie stage 4b writer");
     id writer = OBJC_MSG(objc_getClass("AVAssetWriter"), "assetWriterWithURL:fileType:error:",
                          dstURL, ns_str("com.apple.quicktime-movie"), &err);
-    if (!writer) { logline("movie writer failed"); return; }
+    if (!writer) { logline("movie writer failed"); CFRel(firstBuf); return; }
     logline("movie stage 4c video input");
-    id wIn = fmtHint
-        ? OBJC_MSG(objc_getClass("AVAssetWriterInput"),
-                   "assetWriterInputWithMediaType:outputSettings:sourceFormatHint:",
-                   ns_str("vide"), wSettings, fmtHint)
-        : OBJC_MSG(objc_getClass("AVAssetWriterInput"), "assetWriterInputWithMediaType:outputSettings:",
-                   ns_str("vide"), wSettings);
-    if (!wIn || !OBJC_MSG(writer, "addInput:", wIn)) { logline("movie writer input failed"); return; }
+    id wIn = OBJC_MSG(objc_getClass("AVAssetWriterInput"), "assetWriterInputWithMediaType:outputSettings:",
+                      ns_str("vide"), wSettings);
+    if (!wIn) { logline("movie wIn NULL"); CFRel(firstBuf); return; }
+    if (!OBJC_MSG(writer, "addInput:", wIn)) { logline("movie addInput failed"); CFRel(firstBuf); return; }
     logline("movie stage 4d audio input");
     id aWIn = NULL;
     if (aROut) {
@@ -746,21 +754,19 @@ static void grade_movie_path(const char *path, CFDictionaryRef prefs) {
     }
 
     logline("movie stage 5 frames");
-    if (!OBJC_MSG(reader, "startReading") || !OBJC_MSG(writer, "startWriting")) {
-        logline("movie start failed");
-        return;
-    }
+    if (!OBJC_MSG(writer, "startWriting")) { logline("movie writer start failed"); CFRel(firstBuf); return; }
     /* kCMTimeZero = {value=0, timescale=1, flags=0} passed in two 64-bit registers. */
     OBJC_MSG(writer, "startSessionAtSourceTime:", (long long)0, (long long)0x0000000100000000LL);
 
     unsigned long frames = 0;
+    void *sbuf = firstBuf;
     while (1) {
-        void *sbuf = (void *)OBJC_MSG(rOut, "copyNextSampleBuffer");
         if (!sbuf) break;
         void *pb = CMSampleBufferGetImageBuffer ? CMSampleBufferGetImageBuffer(sbuf) : NULL;
         if (pb) grade_pixel_buffer(pb, prefs, &frames);
         OBJC_MSG(wIn, "appendSampleBuffer:", sbuf);
         CFRel(sbuf);
+        sbuf = (void *)OBJC_MSG0(rOut, "copyNextSampleBuffer");
     }
 
     logline("movie stage 6 audio/finish");
