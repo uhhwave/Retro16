@@ -147,6 +147,7 @@ static int load_syms(void) {
     libObjC = dlopen("/usr/lib/libobjc.A.dylib", RTLD_NOW);
     libCM = dlopen("/System/Library/Frameworks/CoreMedia.framework/CoreMedia", RTLD_NOW);
     libCV = dlopen("/System/Library/Frameworks/CoreVideo.framework/CoreVideo", RTLD_NOW);
+    dlopen("/System/Library/Frameworks/AVFoundation.framework/AVFoundation", RTLD_NOW);
     if (!libCF || !libCG || !libIO || !libObjC) return 0;
     objc_getClassFn = dlsym(libObjC, "objc_getClass");
     sel_registerNameFn = dlsym(libObjC, "sel_registerName");
@@ -727,11 +728,24 @@ static int hook_appendSampleBuffer(id self, SEL _cmd, void *sampleBuffer) {
 
 static void hook_method(const char *clsName, const char *selName, IMP replacement, IMP *save) {
     Class cls = objc_getClass(clsName);
-    if (!cls) return;
+    if (!cls) {
+        char msg[128];
+        snprintf(msg, sizeof(msg), "hook %s: class not loaded", clsName);
+        logline(msg);
+        return;
+    }
     Method m = class_getInstanceMethod(cls, sel_registerName(selName));
-    if (!m) return;
+    if (!m) {
+        char msg[128];
+        snprintf(msg, sizeof(msg), "hook %s.%s: selector missing", clsName, selName);
+        logline(msg);
+        return;
+    }
     *save = method_getImplementation(m);
     method_setImplementation(m, replacement);
+    char msg[128];
+    snprintf(msg, sizeof(msg), "hooked %s.%s", clsName, selName);
+    logline(msg);
 }
 
 __attribute__((constructor)) static void retro16_init(void) {
@@ -745,13 +759,13 @@ __attribute__((constructor)) static void retro16_init(void) {
     }
     CFDictionaryRef prefs = load_tweak_prefs();
     logline(prefs ? "prefs loaded" : "prefs NULL");
-    if (prefs) {
+    if (prefs && proc && strcmp(proc, "applecamerad") == 0) {
         sync_isp_prefs(prefs);
         logline("ISP prefs synced");
-        CFRel(prefs);
     }
+    if (prefs) CFRel(prefs);
 
-    if (proc && strcmp(proc, "Camera") == 0) {
+    if (proc && (strcmp(proc, "Camera") == 0 || strcmp(proc, "mediaserverd") == 0)) {
         hook_method("AVCapturePhotoSettings", "setHDRMode:", (IMP)hook_setHDRMode, &origSetHDRMode);
         hook_method("CAMCaptureCapabilities", "isModernHDRSupported", (IMP)hook_modernHDR, &origIsModernHDR);
         hook_method("CAMCaptureCapabilities", "isSmartHDRSupported", (IMP)hook_smartHDR, &origIsSmartHDR);
