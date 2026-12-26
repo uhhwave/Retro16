@@ -774,13 +774,26 @@ static void grade_movie_path(const char *path, CFDictionaryRef prefs) {
     logline(wlog);
 
     logline("movie stage 4b writer");
+    CFStringRef qtType = libAVF ? *(CFStringRef *)dlsym(libAVF, "AVFileTypeQuickTimeMovie") : NULL;
     id writer = OBJC_MSG(objc_getClass("AVAssetWriter"), "assetWriterWithURL:fileType:error:",
-                         dstURL, ns_str("com.apple.quicktime-movie"), &err);
+                         dstURL, (id)(qtType ? qtType : (CFStringRef)ns_str("com.apple.quicktime-movie")), &err);
     if (!writer) { logline("movie writer failed"); CFRel(firstBuf); return; }
     logline("movie stage 4c video input");
+    CFStringRef kMediaVide = libAVF ? *(CFStringRef *)dlsym(libAVF, "AVMediaTypeVideo") : NULL;
+    CFStringRef kFileQT = libAVF ? *(CFStringRef *)dlsym(libAVF, "AVFileTypeQuickTimeMovie") : NULL;
+    char syms[200];
+    snprintf(syms, sizeof(syms), "movie syms media=%p file=%p cmFmt=%d",
+             (void *)kMediaVide, (void *)kFileQT,
+             firstBuf && CMSampleBufferGetFormatDescription ? (CMSampleBufferGetFormatDescription(firstBuf) ? 1 : 0) : -1);
+    logline(syms);
     id wIn = OBJC_MSG(objc_getClass("AVAssetWriterInput"), "assetWriterInputWithMediaType:outputSettings:",
-                      ns_str("vide"), wSettings);
+                      (id)(kMediaVide ? kMediaVide : (CFStringRef)ns_str("vide")), wSettings);
     if (!wIn) { logline("movie wIn NULL"); CFRel(firstBuf); return; }
+    id wmType = OBJC_MSG0(wIn, "mediaType");
+    const char *wmS = wmType ? ((const char *(*)(id, SEL))objc_msgSendFn)(wmType, sel_registerName("UTF8String")) : "(null)";
+    char wmLog[160];
+    snprintf(wmLog, sizeof(wmLog), "movie wIn mediaType=%s", wmS ? wmS : "(null)");
+    logline(wmLog);
     BOOL wAdded = (BOOL)(NSInteger)OBJC_MSG(writer, "addInput:", wIn);
     if (!wAdded) {
         long wst = (long)(NSInteger)OBJC_MSG0(writer, "status");
