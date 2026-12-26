@@ -34,6 +34,7 @@ extern size_t fwrite(const void *, size_t, size_t, FILE *);
 extern int remove(const char *);
 extern int rename(const char *, const char *);
 extern char *getenv(const char *);
+extern int usleep(unsigned int);
 extern void *malloc(size_t);
 extern void free(void *);
 
@@ -854,10 +855,19 @@ static void grade_movie_path(const char *path, CFDictionaryRef prefs, char *outP
     struct { long long value; int timescale; unsigned int flags; long long epoch; } localZero = {0, 0, 1, 0};
     OBJC_MSG(writer, "startSessionAtSourceTime:", (id)(cmZero ? cmZero : (const void *)&localZero));
 
+    SEL selReady = sel_registerName("isReadyForMoreMediaData");
+    Method mReady = class_getInstanceMethodFn(objc_getClass("AVAssetWriterInput"), selReady);
+    BOOL (*isReady)(id, SEL) = mReady ? (BOOL (*)(id, SEL))method_getImplementationFn(mReady) : NULL;
+    OBJC_MSG(wIn, "setExpectsMediaDataInRealTime:", (long long)1);
+
     unsigned long frames = 0;
     void *sbuf = firstBuf;
     while (1) {
         if (!sbuf) break;
+        if (isReady) {
+            int spins = 0;
+            while (!isReady(wIn, selReady) && spins++ < 2000) usleep(500);
+        }
         void *pb = CMSampleBufferGetImageBuffer ? CMSampleBufferGetImageBuffer(sbuf) : NULL;
         if (pb) grade_pixel_buffer(pb, prefs, &frames);
         OBJC_MSG(wIn, "appendSampleBuffer:", sbuf);
@@ -867,9 +877,17 @@ static void grade_movie_path(const char *path, CFDictionaryRef prefs, char *outP
 
     logline("movie stage 6 audio/finish");
     if (aROut && aWIn) {
+        SEL selAReady = sel_registerName("isReadyForMoreMediaData");
+        Method mAReady = class_getInstanceMethodFn(objc_getClass("AVAssetWriterInput"), selAReady);
+        BOOL (*aReady)(id, SEL) = mAReady ? (BOOL (*)(id, SEL))method_getImplementationFn(mAReady) : NULL;
+        OBJC_MSG(aWIn, "setExpectsMediaDataInRealTime:", (long long)1);
         void *asbuf = firstAudioBuf;
         while (1) {
             if (!asbuf) break;
+            if (aReady) {
+                int spins = 0;
+                while (!aReady(aWIn, selAReady) && spins++ < 2000) usleep(500);
+            }
             OBJC_MSG(aWIn, "appendSampleBuffer:", asbuf);
             CFRel(asbuf);
             asbuf = (void *)OBJC_MSG0(aROut, "copyNextSampleBuffer");
