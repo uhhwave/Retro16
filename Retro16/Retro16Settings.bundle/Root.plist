@@ -1,0 +1,145 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>title</key>
+	<string>Retro16</string>
+	<key>items</key>
+	<array>
+		<dict>
+			<key>label</key>
+			<string>2016 CAMERA</string>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>footerText</key>
+			<string>Retro iPhone 8 / iOS 10 look for iPhone SE 2 (iOS 15.1). Close and reopen Camera to apply changes.</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>label</key>
+			<string>Enable 2016 Mode</string>
+			<key>defaults</key>
+			<string>com.wave.retro16</string>
+			<key>key</key>
+			<string>Enabled</string>
+			<key>default</key>
+			<true/>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>label</key>
+			<string>Classic HDR (No Smart HDR)</string>
+			<key>defaults</key>
+			<string>com.wave.retro16</string>
+			<key>key</key>
+			<string>ClassicHDR</string>
+			<key>default</key>
+			<true/>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>label</key>
+			<string>ISP Preference Overrides</string>
+			<key>defaults</key>
+			<string>com.wave.retro16</string>
+			<key>key</key>
+			<string>ISPOverrides</string>
+			<key>default</key>
+			<false/>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>label</key>
+			<string>Strict LTM (Experimental)</string>
+			<key>defaults</key>
+			<string>com.wave.retro16</string>
+			<key>key</key>
+			<string>StrictLTM</string>
+			<key>default</key>
+			<false/>
+		</dict>
+		<dict>
+			<key>label</key>
+			<string>LOOK</string>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSliderCell</string>
+			<key>label</key>
+			<string>Look Strength</string>
+			<key>defaults</key>
+			<string>com.wave.retro16</string>
+			<key>key</key>
+			<string>LookStrength</string>
+			<key>default</key>
+			<real>75</real>
+			<key>min</key>
+			<real>0</real>
+			<key>max</key>
+			<real>100</real>
+			<key>showValue</key>
+			<true/>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSliderCell</string>
+			<key>label</key>
+			<string>Warmth</string>
+			<key>defaults</key>
+			<string>com.wave.retro16</string>
+			<key>key</key>
+			<string>Warmth</string>
+			<key>default</key>
+			<real>60</real>
+			<key>min</key>
+			<real>0</real>
+			<key>max</key>
+			<real>100</real>
+			<key>showValue</key>
+			<true/>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSliderCell</string>
+			<key>label</key>
+			<string>Film Grain</string>
+			<key>defaults</key>
+			<string>com.wave.retro16</string>
+			<key>key</key>
+			<string>Grain</string>
+			<key>default</key>
+			<real>45</real>
+			<key>min</key>
+			<real>0</real>
+			<key>max</key>
+			<real>100</real>
+			<key>showValue</key>
+			<true/>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSliderCell</string>
+			<key>label</key>
+			<string>JPEG Quality</string>
+			<key>defaults</key>
+			<string>com.wave.retro16</string>
+			<key>key</key>
+			<string>JPEGQuality</string>
+			<key>default</key>
+			<integer>88</integer>
+			<key>min</key>
+			<integer>50</integer>
+			<key>max</key>
+			<integer>100</integer>
+			<key>showValue</key>
+			<true/>
+		</dict>
+	</array>
+</dict>
+</plist>
