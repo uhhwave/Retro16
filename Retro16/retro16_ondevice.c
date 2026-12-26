@@ -635,6 +635,7 @@ static IMP origIsBackSmartHDR = NULL;
 static IMP origIsFrontSmartHDR = NULL;
 static IMP origFileDataRep = NULL;
 static IMP origAppendSampleBuffer = NULL;
+static IMP origStartRecording = NULL;
 static unsigned long videoFramesGraded = 0;
 
 static void hook_setHDRMode(id self, SEL _cmd, long long mode) {
@@ -726,6 +727,11 @@ static int hook_appendSampleBuffer(id self, SEL _cmd, void *sampleBuffer) {
     return ((int (*)(id, SEL, void *))origAppendSampleBuffer)(self, _cmd, sampleBuffer);
 }
 
+static void hook_startRecording(id self, SEL _cmd, void *url, id delegate) {
+    logline("movie recording started");
+    ((void (*)(id, SEL, void *, id))origStartRecording)(self, _cmd, url, delegate);
+}
+
 static void hook_method(const char *clsName, const char *selName, IMP replacement, IMP *save) {
     Class cls = objc_getClass(clsName);
     if (!cls) {
@@ -773,6 +779,7 @@ __attribute__((constructor)) static void retro16_init(void) {
         hook_method("CAMCaptureCapabilities", "isFrontSmartHDRSupported", (IMP)hook_frontSmartHDR, &origIsFrontSmartHDR);
         hook_method("AVCapturePhoto", "fileDataRepresentation", (IMP)hook_fileDataRep, &origFileDataRep);
         hook_method("AVAssetWriterInput", "appendSampleBuffer:", (IMP)hook_appendSampleBuffer, &origAppendSampleBuffer);
+        hook_method("AVCaptureMovieFileOutput", "startRecordingToOutputFileURL:recordingDelegate:", (IMP)hook_startRecording, &origStartRecording);
         logline("camera hooks installed");
     }
     logline("ready");
