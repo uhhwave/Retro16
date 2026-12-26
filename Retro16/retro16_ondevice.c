@@ -794,14 +794,13 @@ static void grade_movie_path(const char *path, CFDictionaryRef prefs) {
     char wmLog[160];
     snprintf(wmLog, sizeof(wmLog), "movie wIn mediaType=%s", wmS ? wmS : "(null)");
     logline(wmLog);
-    unsigned long addRet = (unsigned long)OBJC_MSG(writer, "addInput:", wIn);
-    BOOL wAdded = (BOOL)(addRet & 0xff);
+    OBJC_MSG(writer, "addInput:", wIn);
     id inputs = OBJC_MSG0(writer, "inputs");
     long inputCount = inputs ? (long)(NSInteger)OBJC_MSG0(inputs, "count") : -1;
     char ar[120];
-    snprintf(ar, sizeof(ar), "movie addInput ret=%lu inputs=%ld", addRet, inputCount);
+    snprintf(ar, sizeof(ar), "movie writer inputs=%ld", inputCount);
     logline(ar);
-    if (!wAdded) {
+    if (inputCount < 1) {
         long wst = (long)(NSInteger)OBJC_MSG0(writer, "status");
         id werr = OBJC_MSG0(writer, "error");
         id wd = werr ? OBJC_MSG0(werr, "localizedDescription") : NULL;
@@ -809,19 +808,8 @@ static void grade_movie_path(const char *path, CFDictionaryRef prefs) {
         char msg[300];
         snprintf(msg, sizeof(msg), "movie addInput failed status=%ld err=%s", wst, ws ? ws : "(null)");
         logline(msg);
-        /* Retry with sourceFormatHint from first buffer's format description. */
-        id cmFmt = firstBuf ? (id)CMSampleBufferGetFormatDescription(firstBuf) : NULL;
-        if (cmFmt) {
-            id wIn2 = OBJC_MSG(objc_getClass("AVAssetWriterInput"),
-                               "assetWriterInputWithMediaType:outputSettings:sourceFormatHint:",
-                               ns_str("vide"), wSettings, cmFmt);
-            if (wIn2 && (BOOL)(NSInteger)OBJC_MSG(writer, "addInput:", wIn2)) {
-                wIn = wIn2;
-                wAdded = 1;
-                logline("movie addInput succeeded with format hint");
-            }
-        }
-        if (!wAdded) { CFRel(firstBuf); return; }
+        CFRel(firstBuf);
+        return;
     }
     logline("movie stage 4d audio input");
     id aWIn = NULL;
@@ -832,9 +820,16 @@ static void grade_movie_path(const char *path, CFDictionaryRef prefs) {
     }
 
     logline("movie stage 5 frames");
-    if (!OBJC_MSG(writer, "startWriting")) { logline("movie writer start failed"); CFRel(firstBuf); return; }
-    /* kCMTimeZero = {value=0, timescale=1, flags=0} passed in two 64-bit registers. */
-    OBJC_MSG(writer, "startSessionAtSourceTime:", (long long)0, (long long)0x0000000100000000LL);
+    OBJC_MSG(writer, "startWriting");
+    long wst = (long)(NSInteger)OBJC_MSG0(writer, "status");
+    if (wst != 1) {
+        char m[120];
+        snprintf(m, sizeof(m), "movie writer start failed status=%ld", wst);
+        logline(m);
+        CFRel(firstBuf);
+        return;
+    }
+    /* Session start time is inferred from the first appended sample buffer. */
 
     unsigned long frames = 0;
     void *sbuf = firstBuf;
