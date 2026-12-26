@@ -755,12 +755,21 @@ static void grade_movie_path(const char *path, CFDictionaryRef prefs) {
     logline(dim);
     vw &= ~1LL; vh &= ~1LL;
 
+    void *libAVF = dlopen("/System/Library/Frameworks/AVFoundation.framework/AVFoundation", 2);
+    CFStringRef kCodec = libAVF ? *(CFStringRef *)dlsym(libAVF, "AVVideoCodecKey") : NULL;
+    CFStringRef kWidth = libAVF ? *(CFStringRef *)dlsym(libAVF, "AVVideoWidthKey") : NULL;
+    CFStringRef kHeight = libAVF ? *(CFStringRef *)dlsym(libAVF, "AVVideoHeightKey") : NULL;
     id wSettings = OBJC_MSG0(objc_getClass("NSMutableDictionary"), "dictionary");
-    OBJC_MSG(wSettings, "setObject:forKey:", ns_str("avc1"), ns_str("AVVideoCodecKey"));
+    OBJC_MSG(wSettings, "setObject:forKey:", ns_str("avc1"), (id)kCodec);
     OBJC_MSG(wSettings, "setObject:forKey:",
-             OBJC_MSG(objc_getClass("NSNumber"), "numberWithLongLong:", vw), ns_str("AVVideoWidthKey"));
+             OBJC_MSG(objc_getClass("NSNumber"), "numberWithLongLong:", vw), (id)kWidth);
     OBJC_MSG(wSettings, "setObject:forKey:",
-             OBJC_MSG(objc_getClass("NSNumber"), "numberWithLongLong:", vh), ns_str("AVVideoHeightKey"));
+             OBJC_MSG(objc_getClass("NSNumber"), "numberWithLongLong:", vh), (id)kHeight);
+    id wDesc = OBJC_MSG0(wSettings, "description");
+    const char *wStr = wDesc ? ((const char *(*)(id, SEL))objc_msgSendFn)(wDesc, sel_registerName("UTF8String")) : "(null)";
+    char wlog[256];
+    snprintf(wlog, sizeof(wlog), "movie wSettings=%s", wStr ? wStr : "(null)");
+    logline(wlog);
 
     logline("movie stage 4b writer");
     id writer = OBJC_MSG(objc_getClass("AVAssetWriter"), "assetWriterWithURL:fileType:error:",
