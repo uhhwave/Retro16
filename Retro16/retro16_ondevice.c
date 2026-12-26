@@ -658,6 +658,8 @@ static void grade_pixel_buffer(void *pb, CFDictionaryRef prefs, unsigned long *f
 
 static void retro_uncaught_exception(id ex) {
     if (!ex || !objc_msgSendFn) return;
+    FILE *f = fopen("/tmp/retro16_video_fail", "w");
+    if (f) { fwrite("1", 1, 1, f); fclose(f); }
     id reason = OBJC_MSG0(ex, "reason");
     const char *rs = reason ? ((const char *(*)(id, SEL))objc_msgSendFn)(reason, sel_registerName("UTF8String")) : NULL;
     char msg[320];
@@ -702,13 +704,18 @@ static void grade_movie_path(const char *path, CFDictionaryRef prefs) {
     id reader = OBJC_MSG(objc_getClass("AVAssetReader"), "assetReaderWithAsset:error:", asset, &err);
     if (!reader) { logline("movie reader failed"); return; }
 
+    void *libCV2 = dlopen("/System/Library/Frameworks/CoreVideo.framework/CoreVideo", 2);
+    CFStringRef fmtKey = libCV2 ? *(CFStringRef *)dlsym(libCV2, "kCVPixelBufferPixelFormatTypeKey") : NULL;
+    if (!fmtKey) fmtKey = cstr("kCVPixelBufferPixelFormatTypeKey");
     id rSettings = OBJC_MSG(objc_getClass("NSDictionary"), "dictionaryWithObject:forKey:",
                             OBJC_MSG(objc_getClass("NSNumber"), "numberWithInt:", 0x34323066), /* '420f' */
-                            ns_str("kCVPixelBufferPixelFormatTypeKey"));
+                            (id)fmtKey);
     id rDesc = rSettings ? OBJC_MSG0(rSettings, "description") : NULL;
     const char *rStr = rDesc ? ((const char *(*)(id, SEL))objc_msgSendFn)(rDesc, sel_registerName("UTF8String")) : "(null)";
+    id vMedia = OBJC_MSG0(vTrack, "mediaType");
+    const char *vM = vMedia ? ((const char *(*)(id, SEL))objc_msgSendFn)(vMedia, sel_registerName("UTF8String")) : "(null)";
     char logbuf[256];
-    snprintf(logbuf, sizeof(logbuf), "movie rSettings=%s", rStr ? rStr : "(null)");
+    snprintf(logbuf, sizeof(logbuf), "movie rSettings=%s media=%s", rStr ? rStr : "(null)", vM ? vM : "(null)");
     logline(logbuf);
     id rOut = OBJC_MSG(objc_getClass("AVAssetReaderTrackOutput"),
                        "assetReaderTrackOutputWithTrack:outputSettings:", vTrack, rSettings);
@@ -927,6 +934,8 @@ static void hook_finishRecording(id self, SEL _cmd, id output, id url, id connec
     const char *path = nsPath ? ((const char *(*)(id, SEL))objc_msgSendFn)(nsPath, sel_registerName("UTF8String")) : NULL;
     if (!path) return;
     CFDictionaryRef prefs = load_tweak_prefs();
+    FILE *flag = fopen("/tmp/retro16_video_fail", "r");
+    if (flag) { fclose(flag); logline("movie grading disabled after prior exception"); if (prefs) CFRel(prefs); return; }
     int enabled = pref_bool(prefs, "Enabled", 0);
     if (enabled) {
         char msg[256];
