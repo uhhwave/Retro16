@@ -29,27 +29,25 @@ static void slog(const char *s) {
 }
 
 static id (*objc_msgSend4)(id, SEL, id, id, id) = 0;
-extern void *(*CFBundleGetBundleWithIdentifier)(void *);
+static id (*objc_msgSend1)(id, SEL, id) = 0;
 
 static id retro_specifiers(id self, SEL cmd) {
     slog("specifiers called");
     if (!objc_msgSend4) {
         void *libObjC = dlopen("/usr/lib/libobjc.A.dylib", 2);
         objc_msgSend4 = libObjC ? (id (*)(id, SEL, id, id, id))dlsym(libObjC, "objc_msgSend") : 0;
-        void *libCF = dlopen("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation", 2);
-        CFBundleGetBundleWithIdentifier = libCF
-            ? (void *(*)(void *))dlsym(libCF, "CFBundleGetBundleWithIdentifier") : 0;
+        objc_msgSend1 = libObjC ? (id (*)(id, SEL, id))dlsym(libObjC, "objc_msgSend") : 0;
     }
-    if (!objc_msgSend4) { slog("objc_msgSend missing"); return 0; }
+    if (!objc_msgSend4 || !objc_msgSend1) { slog("objc_msgSend missing"); return 0; }
     void *rootName = CFStringCreateWithCString(0, "Root", 0x08000100);
     void *bid = CFStringCreateWithCString(0, "com.wave.retro16.settings", 0x08000100);
     if (!rootName || !bid) { slog("strings NULL"); return 0; }
     CFAutorelease(rootName);
     CFAutorelease(bid);
-    void *bundle = CFBundleGetBundleWithIdentifier ? CFBundleGetBundleWithIdentifier(bid) : 0;
+    id bundle = objc_msgSend1((id)objc_getClass("NSBundle"), sel_registerName("bundleWithIdentifier:"), (id)bid);
     if (!bundle) { slog("bundle NULL"); return 0; }
     id r = objc_msgSend4(self, sel_registerName("loadSpecifiersFromPlistName:target:bundle:"),
-                         (id)rootName, self, (id)bundle);
+                         (id)rootName, self, bundle);
     slog(r ? "loadSpecifiers(bundle) returned non-NULL" : "loadSpecifiers(bundle) returned NULL");
     return r;
 }
