@@ -69,7 +69,7 @@ static IMP (*method_setImplementationFn)(Method, IMP);
 #define kCGImageAlphaNoneSkipFirst 6
 #define kCGImageAlphaPremultipliedLast 1
 
-static void *libCF, *libCG, *libIO, *libObjC;
+static void *libCF, *libCG, *libIO, *libObjC, *libCM, *libCV;
 
 /* CoreFoundation */
 static CFStringRef (*CFStr)(void *, const char *, unsigned int);
@@ -120,6 +120,16 @@ static CGImageDestinationRef (*CGDestCreateData)(CFMutableDataRef, CFStringRef, 
 static int (*CGDestAddImage)(CGImageDestinationRef, CGImageRef, CFDictionaryRef);
 static int (*CGDestFinalize)(CGImageDestinationRef);
 
+/* CoreMedia / CoreVideo */
+static void *(*CMSampleBufferGetImageBuffer)(void *);
+static int (*CVPixelBufferLockBaseAddress)(void *, unsigned long);
+static int (*CVPixelBufferUnlockBaseAddress)(void *, unsigned long);
+static void *(*CVPixelBufferGetBaseAddress)(void *);
+static unsigned long (*CVPixelBufferGetWidth)(void *);
+static unsigned long (*CVPixelBufferGetHeight)(void *);
+static unsigned long (*CVPixelBufferGetBytesPerRow)(void *);
+static unsigned int (*CVPixelBufferGetPixelFormatType)(void *);
+
 static void logline(const char *s) {
     unsigned long n = 0;
     while (s[n]) n++;
@@ -135,6 +145,8 @@ static int load_syms(void) {
     libCG = dlopen("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics", RTLD_NOW);
     libIO = dlopen("/System/Library/Frameworks/ImageIO.framework/ImageIO", RTLD_NOW);
     libObjC = dlopen("/usr/lib/libobjc.A.dylib", RTLD_NOW);
+    libCM = dlopen("/System/Library/Frameworks/CoreMedia.framework/CoreMedia", RTLD_NOW);
+    libCV = dlopen("/System/Library/Frameworks/CoreVideo.framework/CoreVideo", RTLD_NOW);
     if (!libCF || !libCG || !libIO || !libObjC) return 0;
     objc_getClassFn = dlsym(libObjC, "objc_getClass");
     sel_registerNameFn = dlsym(libObjC, "sel_registerName");
@@ -188,6 +200,16 @@ static int load_syms(void) {
     CGDestCreateData = dlsym(libIO, "CGImageDestinationCreateWithData");
     CGDestAddImage = dlsym(libIO, "CGImageDestinationAddImage");
     CGDestFinalize = dlsym(libIO, "CGImageDestinationFinalize");
+    if (libCM && libCV) {
+        CMSampleBufferGetImageBuffer = dlsym(libCM, "CMSampleBufferGetImageBuffer");
+        CVPixelBufferLockBaseAddress = dlsym(libCV, "CVPixelBufferLockBaseAddress");
+        CVPixelBufferUnlockBaseAddress = dlsym(libCV, "CVPixelBufferUnlockBaseAddress");
+        CVPixelBufferGetBaseAddress = dlsym(libCV, "CVPixelBufferGetBaseAddress");
+        CVPixelBufferGetWidth = dlsym(libCV, "CVPixelBufferGetWidth");
+        CVPixelBufferGetHeight = dlsym(libCV, "CVPixelBufferGetHeight");
+        CVPixelBufferGetBytesPerRow = dlsym(libCV, "CVPixelBufferGetBytesPerRow");
+        CVPixelBufferGetPixelFormatType = dlsym(libCV, "CVPixelBufferGetPixelFormatType");
+    }
     return CFStr && CFCopyAppVal && CFSetVal && CFAppSync && CFNumCreate && CFDataCreateMutable &&
            CFDictGetValue && CFDataCreate && CFRet && CFBoolGetValue &&
            CGSrcCreateData && CGDestCreateData &&
@@ -248,9 +270,10 @@ static double pref_double(CFDictionaryRef dict, const char *key, double fallback
     return d;
 }
 
-static CFDictionaryRef load_tweak_prefs(void) {
-    char path[256];
-    snprintf(path, sizeof(path), "/var/mobile/Library/Preferences/com.wave.retro16.plist");
+#define PREFS_MOBILE "/var/mobile/Library/Preferences/com.wave.retro16.plist"
+#define PREFS_JB "/var/jb/Library/Preferences/com.wave.retro16.plist"
+
+static CFDictionaryRef prefs_from_path(const char *path) {
     FILE *fp = fopen(path, "rb");
     if (!fp) return NULL;
     fseek(fp, 0, SEEK_END);
@@ -267,6 +290,12 @@ static CFDictionaryRef load_tweak_prefs(void) {
     CFDictionaryRef out = (CFDictionaryRef)CFPLCreateData(0, d, 0, NULL, NULL);
     CFRel(d);
     return (out && CFGetTypeID(out) == CFDictTypeID()) ? out : NULL;
+}
+
+static CFDictionaryRef load_tweak_prefs(void) {
+    CFDictionaryRef p = prefs_from_path(PREFS_MOBILE);
+    if (p) return p;
+    return prefs_from_path(PREFS_JB);
 }
 
 static const char *const kISPKeys[] = {
@@ -519,6 +548,83 @@ static CFDataRef grade_jpeg_data(CFDataRef input, CFDictionaryRef prefs) {
     return out;
 }
 
+/* ---- Video frame grading (YUV420 + BGRA) ---- */
+
+#define FMT_420V 0x34323076u
+#define FMT_420F 0x34323066u
+#define FMT_BGRA 0x42475241u
+
+static void grade_pixel_buffer(void *pb, CFDictionaryRef prefs, unsigned long *frameCount) {
+    if (!pb || !CVPixelBufferLockBaseAddress || !CVPixelBufferGetBaseAddress) return;
+    unsigned int fmt = CVPixelBufferGetPixelFormatType ? CVPixelBufferGetPixelFormatType(pb) : 0;
+    if (fmt != FMT_420V && fmt != FMT_420F && fmt != FMT_BGRA) return;
+
+    double strength = pref_double(prefs, "LookStrength", 75.0) / 100.0;
+    double warmth = pref_double(prefs, "Warmth", 60.0) / 100.0;
+    double grain = pref_double(prefs, "Grain", 45.0) / 100.0;
+    if (strength <= 0.001) return;
+    if (strength > 1.5) strength = 1.5;
+    if (warmth > 1.5) warmth = 1.5;
+    if (grain > 1.5) grain = 1.5;
+
+    if (CVPixelBufferLockBaseAddress(pb, 0) != 0) return;
+    unsigned long w = CVPixelBufferGetWidth(pb);
+    unsigned long h = CVPixelBufferGetHeight(pb);
+    unsigned long bpr = CVPixelBufferGetBytesPerRow(pb);
+    UInt8 *base = (UInt8 *)CVPixelBufferGetBaseAddress(pb);
+    if (!base || !w || !h) { CVPixelBufferUnlockBaseAddress(pb, 0); return; }
+
+    if (fmt == FMT_BGRA) {
+        grade_rgba(base, w, h, strength, warmth, grain);
+    } else {
+        int videoRange = (fmt == FMT_420V);
+        double lo = videoRange ? 16.0 : 0.0;
+        double hi = videoRange ? 235.0 : 255.0;
+        UInt8 yLut[256], cbLut[256], crLut[256];
+        for (int i = 0; i < 256; i++) {
+            double x = (double)(i - lo) / (hi - lo);
+            if (x < 0) x = 0; else if (x > 1) x = 1;
+            yLut[i] = clamp255(lo + tone(x, strength) * (hi - lo));
+        }
+        double sat = 1.0 + 0.035 * strength;
+        double cbGain = sat * (1.0 - 0.040 * strength * warmth);
+        double crGain = sat * (1.0 + 0.030 * strength * warmth);
+        for (int i = 0; i < 256; i++) {
+            cbLut[i] = clamp255(128.0 + (i - 128.0) * cbGain);
+            crLut[i] = clamp255(128.0 + (i - 128.0) * crGain);
+        }
+        double noiseAmp = 0.040 * grain * strength * (hi - lo);
+        unsigned int seed = 0x2016cafeu + (unsigned int)((*frameCount) * 2654435761u);
+
+        for (unsigned long y = 0; y < h; y++) {
+            UInt8 *row = base + y * bpr;
+            for (unsigned long x = 0; x < w; x++) {
+                seed = seed * 1664525u + 1013904223u;
+                double n = ((double)(seed >> 16) / 65535.0 - 0.5) * noiseAmp;
+                int v = (int)yLut[row[x]] + (int)(n + (n >= 0 ? 0.5 : -0.5));
+                row[x] = (UInt8)(v < 0 ? 0 : (v > 255 ? 255 : v));
+            }
+        }
+
+        unsigned long cHeight = h / 2;
+        unsigned long cWidth = w / 2;
+        unsigned long cStride = bpr / 2;
+        unsigned long yPlaneSize = bpr * h;
+        UInt8 *cbPlane = base + yPlaneSize;
+        UInt8 *crPlane = cbPlane + cStride * cHeight;
+        for (unsigned long y = 0; y < cHeight; y++) {
+            UInt8 *cbRow = cbPlane + y * cStride;
+            UInt8 *crRow = crPlane + y * cStride;
+            for (unsigned long x = 0; x < cWidth; x++) {
+                cbRow[x] = cbLut[cbRow[x]];
+                crRow[x] = crLut[crRow[x]];
+            }
+        }
+    }
+    CVPixelBufferUnlockBaseAddress(pb, 0);
+    (*frameCount)++;
+}
+
 /* ---- ObjC runtime hooks ---- */
 
 static IMP origSetHDRMode = NULL;
@@ -527,6 +633,8 @@ static IMP origIsSmartHDR = NULL;
 static IMP origIsBackSmartHDR = NULL;
 static IMP origIsFrontSmartHDR = NULL;
 static IMP origFileDataRep = NULL;
+static IMP origAppendSampleBuffer = NULL;
+static unsigned long videoFramesGraded = 0;
 
 static void hook_setHDRMode(id self, SEL _cmd, long long mode) {
     CFDictionaryRef prefs = load_tweak_prefs();
@@ -576,11 +684,16 @@ static CFDataRef hook_fileDataRep(id self, SEL _cmd) {
     CFDataRef orig = ((CFDataRef (*)(id, SEL))origFileDataRep)(self, _cmd);
     CFDictionaryRef prefs = load_tweak_prefs();
     int enabled = pref_bool(prefs, "Enabled", 0);
+    char msg[160];
+    snprintf(msg, sizeof(msg), "fileDataRep orig=%lu enabled=%d", orig ? CFDataGetLength(orig) : 0UL, enabled);
+    logline(msg);
     if (!enabled || !orig || photo_is_raw(self, sel_registerName("isRawPhoto"))) {
         if (prefs) CFRel(prefs);
         return orig;
     }
     CFDataRef graded = grade_jpeg_data(orig, prefs);
+    snprintf(msg, sizeof(msg), "graded=%lu", graded ? CFDataGetLength(graded) : 0UL);
+    logline(msg);
     if (prefs) CFRel(prefs);
     if (!graded) return orig;
     Class nsobjc = objc_getClass("NSObject");
@@ -589,6 +702,27 @@ static CFDataRef hook_fileDataRep(id self, SEL _cmd) {
         return ((CFDataRef (*)(id, SEL))method_getImplementation(autoreleaseMethod))((id)graded, sel_registerName("autorelease"));
     }
     return graded;
+}
+
+static int hook_appendSampleBuffer(id self, SEL _cmd, void *sampleBuffer) {
+    if (sampleBuffer && CMSampleBufferGetImageBuffer) {
+        void *pb = CMSampleBufferGetImageBuffer(sampleBuffer);
+        if (pb) {
+            CFDictionaryRef prefs = load_tweak_prefs();
+            int enabled = pref_bool(prefs, "Enabled", 0);
+            if (enabled) {
+                unsigned long before = videoFramesGraded;
+                grade_pixel_buffer(pb, prefs, &videoFramesGraded);
+                if ((videoFramesGraded / 60) > (before / 60)) {
+                    char msg[96];
+                    snprintf(msg, sizeof(msg), "video frames graded=%lu", videoFramesGraded);
+                    logline(msg);
+                }
+            }
+            if (prefs) CFRel(prefs);
+        }
+    }
+    return ((int (*)(id, SEL, void *))origAppendSampleBuffer)(self, _cmd, sampleBuffer);
 }
 
 static void hook_method(const char *clsName, const char *selName, IMP replacement, IMP *save) {
@@ -620,6 +754,7 @@ __attribute__((constructor)) static void retro16_init(void) {
         hook_method("CAMCaptureCapabilities", "isBackSmartHDRSupported", (IMP)hook_backSmartHDR, &origIsBackSmartHDR);
         hook_method("CAMCaptureCapabilities", "isFrontSmartHDRSupported", (IMP)hook_frontSmartHDR, &origIsFrontSmartHDR);
         hook_method("AVCapturePhoto", "fileDataRepresentation", (IMP)hook_fileDataRep, &origFileDataRep);
+        hook_method("AVAssetWriterInput", "appendSampleBuffer:", (IMP)hook_appendSampleBuffer, &origAppendSampleBuffer);
         logline("camera hooks installed");
     }
     logline("ready");
