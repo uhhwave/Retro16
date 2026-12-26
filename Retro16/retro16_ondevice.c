@@ -702,8 +702,11 @@ static void grade_movie_path(const char *path, CFDictionaryRef prefs) {
     id reader = OBJC_MSG(objc_getClass("AVAssetReader"), "assetReaderWithAsset:error:", asset, &err);
     if (!reader) { logline("movie reader failed"); return; }
 
+    const char *rKeys[] = { "kCVPixelBufferPixelFormatTypeKey" };
+    id rVals[] = { OBJC_MSG(objc_getClass("NSNumber"), "numberWithInt:", 0x34323066) }; /* '420f' */
+    id rSettings = ns_dict(rKeys, rVals, 1);
     id rOut = OBJC_MSG(objc_getClass("AVAssetReaderTrackOutput"),
-                       "assetReaderTrackOutputWithTrack:outputSettings:", vTrack, NULL);
+                       "assetReaderTrackOutputWithTrack:outputSettings:", vTrack, rSettings);
     if (!rOut || !OBJC_MSG(reader, "addOutput:", rOut)) { logline("movie reader output failed"); return; }
 
     /* Audio pass-through track, if present. */
@@ -721,7 +724,17 @@ static void grade_movie_path(const char *path, CFDictionaryRef prefs) {
     if (!OBJC_MSG(reader, "startReading")) { logline("movie reader start failed"); return; }
     void *firstBuf = (void *)OBJC_MSG0(rOut, "copyNextSampleBuffer");
     void *firstPB = firstBuf && CMSampleBufferGetImageBuffer ? CMSampleBufferGetImageBuffer(firstBuf) : NULL;
-    if (!firstPB) { logline("movie no frames"); return; }
+    if (!firstPB) {
+        long st = (long)(NSInteger)OBJC_MSG0(reader, "status");
+        id rerr = OBJC_MSG0(reader, "error");
+        id desc = rerr ? OBJC_MSG0(rerr, "localizedDescription") : NULL;
+        const char *ds = desc ? ((const char *(*)(id, SEL))objc_msgSendFn)(desc, sel_registerName("UTF8String")) : "(none)";
+        char msg[256];
+        snprintf(msg, sizeof(msg), "movie no frames buf=%p status=%ld err=%s", firstBuf, st, ds ? ds : "(null)");
+        logline(msg);
+        if (firstBuf) CFRel(firstBuf);
+        return;
+    }
     long long vw = (long long)CVPixelBufferGetWidth(firstPB);
     long long vh = (long long)CVPixelBufferGetHeight(firstPB);
     unsigned int pf = CVPixelBufferGetPixelFormatType ? CVPixelBufferGetPixelFormatType(firstPB) : 0;
