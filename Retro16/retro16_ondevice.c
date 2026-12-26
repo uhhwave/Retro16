@@ -812,19 +812,31 @@ static void grade_movie_path(const char *path, CFDictionaryRef prefs) {
         return;
     }
     logline("movie stage 4d audio input");
+    void *firstAudioBuf = NULL;
     id aWIn = NULL;
+    CFStringRef kMediaAudio = libAVF ? *(CFStringRef *)dlsym(libAVF, "AVMediaTypeAudio") : NULL;
     if (aROut) {
-        aWIn = OBJC_MSG(objc_getClass("AVAssetWriterInput"), "assetWriterInputWithMediaType:outputSettings:",
-                        ns_str("soun"), NULL);
+        firstAudioBuf = (void *)OBJC_MSG0(aROut, "copyNextSampleBuffer");
+        id aFmt = firstAudioBuf && CMSampleBufferGetFormatDescription
+            ? (id)CMSampleBufferGetFormatDescription(firstAudioBuf) : NULL;
+        aWIn = aFmt
+            ? OBJC_MSG(objc_getClass("AVAssetWriterInput"),
+                       "assetWriterInputWithMediaType:outputSettings:sourceFormatHint:",
+                       (id)(kMediaAudio ? kMediaAudio : (CFStringRef)ns_str("soun")), NULL, aFmt)
+            : NULL;
         if (aWIn) OBJC_MSG(writer, "addInput:", aWIn);
+        else { logline("movie audio input unavailable"); firstAudioBuf = NULL; }
     }
 
     logline("movie stage 5 frames");
     OBJC_MSG(writer, "startWriting");
     long wst = (long)(NSInteger)OBJC_MSG0(writer, "status");
     if (wst != 1) {
-        char m[120];
-        snprintf(m, sizeof(m), "movie writer start failed status=%ld", wst);
+        id werr = OBJC_MSG0(writer, "error");
+        id wd = werr ? OBJC_MSG0(werr, "localizedDescription") : NULL;
+        const char *ws = wd ? ((const char *(*)(id, SEL))objc_msgSendFn)(wd, sel_registerName("UTF8String")) : "(none)";
+        char m[320];
+        snprintf(m, sizeof(m), "movie writer start failed status=%ld err=%s", wst, ws ? ws : "(null)");
         logline(m);
         CFRel(firstBuf);
         return;
@@ -846,13 +858,16 @@ static void grade_movie_path(const char *path, CFDictionaryRef prefs) {
 
     logline("movie stage 6 audio/finish");
     if (aROut && aWIn) {
+        void *asbuf = firstAudioBuf;
         while (1) {
-            void *sbuf = (void *)OBJC_MSG(aROut, "copyNextSampleBuffer");
-            if (!sbuf) break;
-            OBJC_MSG(aWIn, "appendSampleBuffer:", sbuf);
-            CFRel(sbuf);
+            if (!asbuf) break;
+            OBJC_MSG(aWIn, "appendSampleBuffer:", asbuf);
+            CFRel(asbuf);
+            asbuf = (void *)OBJC_MSG0(aROut, "copyNextSampleBuffer");
         }
         OBJC_MSG(aWIn, "markAsFinished");
+    } else if (firstAudioBuf) {
+        CFRel(firstAudioBuf);
     }
     OBJC_MSG(wIn, "markAsFinished");
     BOOL (*finishWriting)(id, SEL) = (BOOL (*)(id, SEL))method_getImplementationFn(
