@@ -1,3 +1,8 @@
+# Research downloads, Apple firmware, and personal test media — never upload
+work/*
+!work/*.py
+!work/*.txt
+!work/*.err
 work/*.ipsw
 work/*.zip
 work/*.exe
